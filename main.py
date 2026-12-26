@@ -256,6 +256,7 @@ def action_dry_run_mock(console: Console) -> None:
         config["warmup"]["warmup_url"] = mock.warmup_url
         config["warmup"]["warmup_lead_sec"] = 2.0
         config["timing"]["target_time"] = format_epoch_hms(target_epoch)
+        config["burst"]["stop_on_success"] = False
 
         console.print(
             Panel(

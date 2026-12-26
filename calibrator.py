@@ -26,6 +26,7 @@ class ClassifiedLogEntry:
     status_code: int
     response_body: str
     classification: str
+    network_rtt_ms: float | None = None
 
 
 @dataclass(slots=True)
@@ -46,6 +47,7 @@ class CalibrationResult:
     recommended_target_epoch: float | None
     recommended_target_ms: str | None
     notes: str
+    network_rtt_ms: float | None = None
 
 
 def resolve_log_dir(config: dict[str, Any]) -> Path:
@@ -85,24 +87,92 @@ def load_log_records(log_path: Path | str) -> list[dict[str, Any]]:
     return records
 
 
+def _extract_json_outcome(response_body: str) -> tuple[bool | None, str]:
+    """Parses JSON broker responses (e.g. EasyTrader HTTP 200 with isSuccessful:false).
+
+    Returns (explicit_success_or_none, searchable_text_lower).
+    """
+    stripped = response_body.strip()
+    if not stripped or not stripped.startswith("{"):
+        return None, response_body.lower()
+
+    try:
+        data = json.loads(stripped)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None, response_body.lower()
+
+    if not isinstance(data, dict):
+        return None, response_body.lower()
+
+    parts: list[str] = [response_body]
+    for key in ("message", "Message", "error", "Error", "status", "code"):
+        val = data.get(key)
+        if val is not None:
+            parts.append(str(val))
+
+    oms_errors = data.get("omsError") or data.get("errors") or data.get("Errors")
+    has_error_list = False
+    if isinstance(oms_errors, list) and len(oms_errors) > 0:
+        has_error_list = True
+        for item in oms_errors:
+            if isinstance(item, dict):
+                for ek in ("error", "message", "name", "code"):
+                    if item.get(ek) is not None:
+                        parts.append(str(item[ek]))
+            elif item is not None:
+                parts.append(str(item))
+    elif isinstance(oms_errors, str) and oms_errors.strip():
+        has_error_list = True
+        parts.append(oms_errors)
+
+    combined_lower = " ".join(parts).lower()
+
+    for flag_key in ("isSuccessful", "IsSuccessful", "is_successful", "success", "Success"):
+        if flag_key in data and isinstance(data[flag_key], bool):
+            return bool(data[flag_key]) and not has_error_list, combined_lower
+
+    if has_error_list:
+        return False, combined_lower
+
+    return None, combined_lower
+
+
 def _classify_response(
     status_code: int,
     response_body: str,
     too_early_keywords: list[str],
     rate_limit_keywords: list[str],
 ) -> str:
-    body_lower = response_body.lower()
+    explicit_success, text_lower = _extract_json_outcome(response_body)
 
-    if status_code == 429 or any(kw.lower() in body_lower for kw in rate_limit_keywords if kw):
+    if status_code == 429 or any(kw.lower() in text_lower for kw in rate_limit_keywords if kw):
         return "rate_limited"
 
-    if any(kw.lower() in body_lower for kw in too_early_keywords if kw):
+    if any(kw.lower() in text_lower for kw in too_early_keywords if kw):
         return "too_early"
+
+    if explicit_success is False:
+        return "other"
+
+    if explicit_success is True and 200 <= status_code < 300:
+        return "accepted"
 
     if 200 <= status_code < 300:
         return "accepted"
 
     return "other"
+
+
+def is_order_accepted(
+    status_code: int,
+    response_body: str,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """Shared classifier used by scheduler.py for early-stop on confirmed order acceptance."""
+    cal_cfg = (config or {}).get("calibration", {})
+    too_early_kw = list(cal_cfg.get("too_early_keywords", []))
+    rate_limit_kw = list(cal_cfg.get("rate_limit_keywords", []))
+    return _classify_response(status_code, response_body, too_early_kw, rate_limit_kw) == "accepted"
 
 
 def _parse_nominal_open_on_same_day(
@@ -157,10 +227,12 @@ def analyze_log_file(
         sched_epoch = _extract_epoch(row, "scheduled_ntp_epoch", "scheduled_ntp_time")
         sent_epoch = _extract_epoch(row, "actual_sent_ntp_epoch", "actual_sent_ntp_time")
         rtt_ms = float(row.get("rtt_ms", 0.0))
+        raw_net_rtt = row.get("network_rtt_ms")
+        net_rtt_ms = float(raw_net_rtt) if raw_net_rtt is not None and float(raw_net_rtt) > 0.0 else None
         est_arrival = (
             float(row["estimated_arrival_ntp_epoch"])
             if row.get("estimated_arrival_ntp_epoch") is not None
-            else sent_epoch + (rtt_ms / 2000.0)
+            else sent_epoch + ((net_rtt_ms if net_rtt_ms is not None else rtt_ms) / 2000.0)
         )
         status_code = int(row.get("status_code", 0))
         body = str(row.get("response_body", ""))
@@ -177,12 +249,25 @@ def analyze_log_file(
                 status_code=status_code,
                 response_body=body,
                 classification=classification,
+                network_rtt_ms=net_rtt_ms,
             )
         )
 
     valid_rtts = [e.rtt_ms for e in entries if e.rtt_ms > 0.0 and e.status_code > 0]
     avg_rtt_ms = statistics.fmean(valid_rtts) if valid_rtts else 0.0
-    one_way_sec = avg_rtt_ms / 2000.0
+    valid_net_rtts = [
+        e.network_rtt_ms
+        for e in entries
+        if e.network_rtt_ms is not None and e.network_rtt_ms > 0.0 and e.status_code > 0
+    ]
+    effective_net_rtt_ms = (
+        float(statistics.median(valid_net_rtts)) if valid_net_rtts else None
+    )
+    one_way_sec = (
+        (effective_net_rtt_ms / 2000.0)
+        if effective_net_rtt_ms is not None
+        else (avg_rtt_ms / 2000.0)
+    )
     buffer_sec = buffer_ms / 1000.0
 
     by_index = {e.request_index: e for e in entries}
@@ -240,6 +325,7 @@ def analyze_log_file(
                 f"and #{first_accepted.request_index} (accepted). "
                 f"Boundary window width is {width_ms:.1f} ms."
             ),
+            network_rtt_ms=effective_net_rtt_ms,
         )
 
     if first_accepted is not None and last_too_early is None:
@@ -267,6 +353,7 @@ def analyze_log_file(
                 "All valid requests were already accepted (no pre-open boundary observed). "
                 "Recommended shifting target earlier by ~150 ms to find the exact open edge."
             ),
+            network_rtt_ms=effective_net_rtt_ms,
         )
 
     if last_too_early is not None and first_accepted is None:
@@ -294,6 +381,7 @@ def analyze_log_file(
                 "Every request was rejected as too early (no accepted request observed). "
                 "Recommended shifting target later by ~150 ms after the last pre-open arrival."
             ),
+            network_rtt_ms=effective_net_rtt_ms,
         )
 
     return CalibrationResult(
@@ -316,6 +404,7 @@ def analyze_log_file(
             "Could not automatically classify a pre-open or accepted transition. "
             "Use manual request index selection or update calibration keywords in config.json."
         ),
+        network_rtt_ms=effective_net_rtt_ms,
     )
 
 
@@ -365,9 +454,19 @@ def print_calibration_report(result: CalibrationResult, console: Console | None 
 
     out.print(table)
 
+    one_way_disp = (
+        result.network_rtt_ms / 2.0
+        if result.network_rtt_ms is not None
+        else result.avg_rtt_ms / 2.0
+    )
     summary_lines = [
         f"Status: [bold]{result.status}[/bold]",
-        f"Average RTT: {result.avg_rtt_ms:.2f} ms (one-way ≈ {result.avg_rtt_ms / 2.0:.2f} ms)",
+        (
+            f"Average Order RTT: {result.avg_rtt_ms:.2f} ms | "
+            f"Network RTT: {result.network_rtt_ms:.2f} ms (one-way ≈ {one_way_disp:.2f} ms)"
+            if result.network_rtt_ms is not None
+            else f"Average RTT: {result.avg_rtt_ms:.2f} ms (one-way ≈ {one_way_disp:.2f} ms)"
+        ),
         f"Safety Buffer: {result.safety_buffer_ms:.1f} ms",
     ]
     if result.window_start_epoch is not None and result.window_end_epoch is not None:

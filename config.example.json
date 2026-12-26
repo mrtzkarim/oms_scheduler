@@ -38,7 +38,10 @@
   "burst": {
     "burst_count": 4,
     "min_gap_ms": 360.0,
-    "max_gap_ms": 420.0
+    "max_gap_ms": 420.0,
+    "dispatch_mode": "paced",
+    "connection_pool_size": 2,
+    "stop_on_success": true
   },
   "client": {
     "backend": "curl_cffi",
@@ -57,7 +60,11 @@
       "pre-open",
       "not open",
       "قبل از شروع",
-      "بسته"
+      "بسته",
+      "زمان ارسال",
+      "پیش گشایش",
+      "مجاز به ارسال",
+      "هسته معاملات"
     ],
     "rate_limit_keywords": [
       "rate limit",

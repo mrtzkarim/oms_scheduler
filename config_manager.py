@@ -54,6 +54,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "burst_count": 4,
         "min_gap_ms": 360.0,
         "max_gap_ms": 420.0,
+        "dispatch_mode": "paced",
+        "connection_pool_size": 2,
+        "stop_on_success": True,
     },
     "client": {
         "backend": "curl_cffi",
@@ -73,6 +76,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "not open",
             "قبل از شروع",
             "بسته",
+            "زمان ارسال",
+            "پیش گشایش",
+            "مجاز به ارسال",
+            "هسته معاملات",
         ],
         "rate_limit_keywords": [
             "rate limit",

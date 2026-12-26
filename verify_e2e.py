@@ -107,6 +107,7 @@ def test_e2e_mock_oms(console: Console) -> dict[str, object]:
     config["burst"]["burst_count"] = 4
     config["burst"]["min_gap_ms"] = 360.0
     config["burst"]["max_gap_ms"] = 420.0
+    config["burst"]["stop_on_success"] = False
     config["warmup"]["warmup_lead_sec"] = 2.0
 
     with MockOMSServer(open_in_sec=5.0, rate_limit_ms=350.0) as mock:

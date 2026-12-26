@@ -33,7 +33,14 @@ def serialize_calibration(result: CalibrationResult) -> dict[str, Any]:
         "log_path": str(result.log_path),
         "status": result.status,
         "avg_rtt_ms": round(result.avg_rtt_ms, 2),
-        "one_way_ms": round(result.avg_rtt_ms / 2.0, 2),
+        "network_rtt_ms": (
+            round(result.network_rtt_ms, 2) if result.network_rtt_ms is not None else None
+        ),
+        "one_way_ms": round(
+            (result.network_rtt_ms if result.network_rtt_ms is not None else result.avg_rtt_ms)
+            / 2.0,
+            2,
+        ),
         "safety_buffer_ms": round(result.safety_buffer_ms, 2),
         "window_start": (
             format_epoch_hms(result.window_start_epoch)
@@ -119,6 +126,7 @@ def serialize_report(report: ExecutionReport) -> dict[str, Any]:
         ),
         "log_file": report.log_path.name if report.log_path else None,
         "log_path": str(report.log_path) if report.log_path else None,
+        "stopped_early_after_index": report.stopped_early_after_index,
         "records": [r.to_dict() for r in report.records],
     }
 
@@ -134,6 +142,7 @@ def _run_mock(config: dict[str, Any], open_in_sec: float, rate_limit_ms: float) 
         run_cfg["warmup"]["warmup_url"] = mock.warmup_url
         run_cfg["warmup"]["warmup_lead_sec"] = min(2.0, max(0.5, open_in_sec - 2.0))
         run_cfg["timing"]["target_time"] = format_epoch_hms(target_epoch)
+        run_cfg["burst"]["stop_on_success"] = False
 
         _emit_event(
             {

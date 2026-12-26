@@ -15,10 +15,12 @@ class MockOMSState:
         open_epoch: float,
         rate_limit_ms: float = 350.0,
         server_offset_ms: float = 0.0,
+        response_delay_ms: float = 0.0,
     ) -> None:
         self.open_epoch = open_epoch
         self.rate_limit_ms = rate_limit_ms
         self.server_offset_ms = server_offset_ms
+        self.response_delay_ms = max(0.0, float(response_delay_ms))
         self._lock = threading.Lock()
         self._last_order_perf: float | None = None
         self._connection_seq = 0
@@ -224,6 +226,8 @@ class _MockOMSRequestHandler(BaseHTTPRequestHandler):
             connection_id=self._connection_id,
             connection_reused=reused,
         )
+        if server.oms_state.response_delay_ms > 0.0:
+            time.sleep(server.oms_state.response_delay_ms / 1000.0)
         self._send_json(status_code, response_payload)
 
 
@@ -236,6 +240,7 @@ class MockOMSServer:
         open_epoch: float | None = None,
         rate_limit_ms: float = 350.0,
         server_offset_ms: float = 0.0,
+        response_delay_ms: float = 0.0,
     ) -> None:
         self.host = host
         self.requested_port = port
@@ -244,6 +249,7 @@ class MockOMSServer:
             open_epoch=self.open_epoch,
             rate_limit_ms=rate_limit_ms,
             server_offset_ms=server_offset_ms,
+            response_delay_ms=response_delay_ms,
         )
         self._httpd: _MockOMSHTTPServer | None = None
         self._thread: threading.Thread | None = None

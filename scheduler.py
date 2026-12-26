@@ -3,7 +3,9 @@ from __future__ import annotations
 import ipaddress
 import json
 import random
+import threading
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +15,7 @@ from urllib.parse import urlparse
 from rich.console import Console
 from rich.table import Table
 
+from calibrator import is_order_accepted
 from clock_sync import (
     HighResolutionTimer,
     NTPSyncResult,
@@ -178,6 +181,8 @@ class BurstRecord:
     ttfb_ms: float | None = None
     num_connects: int | None = None
     http_version: str | None = None
+    network_rtt_ms: float | None = None
+    server_processing_ms: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -212,6 +217,14 @@ class BurstRecord:
             "ttfb_ms": round(self.ttfb_ms, 4) if self.ttfb_ms is not None else None,
             "num_connects": self.num_connects,
             "http_version": self.http_version,
+            "network_rtt_ms": (
+                round(self.network_rtt_ms, 4) if self.network_rtt_ms is not None else None
+            ),
+            "server_processing_ms": (
+                round(self.server_processing_ms, 4)
+                if self.server_processing_ms is not None
+                else None
+            ),
         }
 
 
@@ -224,6 +237,7 @@ class ExecutionReport:
     warmup: WarmupResult | None
     records: list[BurstRecord] = field(default_factory=list)
     log_path: Path | None = None
+    stopped_early_after_index: int | None = None
 
 
 class PersistentHTTPClient:
@@ -275,6 +289,7 @@ class PersistentHTTPClient:
         kwargs: dict[str, Any] = {
             "impersonate": self.impersonate,
             "trust_env": self.trust_env,
+            "use_thread_local_curl": False,
         }
         if curl_opts:
             kwargs["curl_options"] = curl_opts
@@ -600,6 +615,236 @@ def print_execution_summary(report: ExecutionReport, console: Console | None = N
         out.print(f"[dim]Log saved:[/dim] {report.log_path}")
 
 
+def _wait_perf_interruptible(
+    deadline_perf: float,
+    spin_window_ms: float,
+    stop_event: threading.Event,
+) -> bool:
+    """Waits until deadline_perf, returning False early if stop_event is set."""
+    spin_window_sec = max(0.005, spin_window_ms / 1000.0)
+    while True:
+        if stop_event.is_set():
+            return False
+        remaining = deadline_perf - time.perf_counter()
+        if remaining <= spin_window_sec:
+            break
+        sleep_dur = min(remaining - spin_window_sec, 0.05)
+        if sleep_dur > 0.001:
+            if stop_event.wait(timeout=sleep_dur):
+                return False
+
+    while time.perf_counter() < deadline_perf:
+        if stop_event.is_set():
+            return False
+    return True
+
+
+class _PacedWorkerSlot:
+    """Dedicated pre-warmed worker slot for non-blocking time-paced burst dispatching."""
+
+    def __init__(
+        self,
+        slot_index: int,
+        client: PersistentHTTPClient,
+        *,
+        method: str,
+        order_url: str,
+        req_headers: dict[str, str],
+        body_bytes: bytes | None,
+        config: dict[str, Any],
+        stop_on_success: bool,
+        stop_event: threading.Event,
+        results_lock: threading.Lock,
+        results: list[tuple[int, float, BurstRecord]],
+        stopped_holder: list[int],
+        anchor_ntp_epoch_ref: list[float],
+        anchor_perf_ref: list[float],
+        ntp_offset_ms: float,
+        warmup_result: WarmupResult | None,
+        baseline_net_rtt_ref: list[float | None],
+        backend_name: str,
+    ) -> None:
+        self.slot_index = slot_index
+        self.client = client
+        self.method = method
+        self.order_url = order_url
+        self.req_headers = req_headers
+        self.body_bytes = body_bytes
+        self.config = config
+        self.stop_on_success = stop_on_success
+        self.stop_event = stop_event
+        self.results_lock = results_lock
+        self.results = results
+        self.stopped_holder = stopped_holder
+        self.anchor_ntp_epoch_ref = anchor_ntp_epoch_ref
+        self.anchor_perf_ref = anchor_perf_ref
+        self.ntp_offset_ms = ntp_offset_ms
+        self.warmup_result = warmup_result
+        self.baseline_net_rtt_ref = baseline_net_rtt_ref
+        self.backend_name = backend_name
+
+        self._lock = threading.Lock()
+        self._busy = False
+        self._shutdown = False
+        self._job: tuple[int, float] | None = None
+        self._trigger_evt = threading.Event()
+        self._idle_evt = threading.Event()
+        self._idle_evt.set()
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def try_dispatch(self, request_index: int, scheduled_perf: float) -> bool:
+        with self._lock:
+            if self._busy or self._shutdown:
+                return False
+            self._busy = True
+            self._job = (request_index, scheduled_perf)
+            self._idle_evt.clear()
+            self._trigger_evt.set()
+            return True
+
+    def wait_idle(self, timeout: float | None = None) -> bool:
+        return self._idle_evt.wait(timeout=timeout)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._shutdown = True
+            self._trigger_evt.set()
+        self._thread.join(timeout=15.0)
+
+    def _run_loop(self) -> None:
+        self.client.prepare_request(
+            self.method,
+            self.order_url,
+            headers=self.req_headers,
+            body_bytes=self.body_bytes,
+        )
+
+        while True:
+            self._trigger_evt.wait()
+            self._trigger_evt.clear()
+
+            with self._lock:
+                if self._shutdown and self._job is None:
+                    break
+                job = self._job
+                self._job = None
+
+            if job is None:
+                continue
+
+            req_idx, scheduled_perf = job
+            try:
+                # Final sub-millisecond spin directly on the firing thread eliminates wakeup jitter
+                while time.perf_counter() < scheduled_perf:
+                    if self.stop_on_success and self.stop_event.is_set():
+                        break
+
+                if self.stop_on_success and self.stop_event.is_set():
+                    continue
+
+                sent_perf = time.perf_counter()
+                dns_ms: float | None = None
+                connect_ms: float | None = None
+                tls_ms: float | None = None
+                pretransfer_ms: float | None = None
+                ttfb_ms: float | None = None
+                num_connects: int | None = None
+                http_version: str | None = None
+                try:
+                    resp = self.client.send_prepared(
+                        self.method,
+                        self.order_url,
+                        headers=self.req_headers,
+                        body_bytes=self.body_bytes,
+                    )
+                    status_code = resp.status_code
+                    body_text = resp.body_text
+                    conn_id = resp.headers.get("x-connection-id")
+                    reused_hdr = resp.headers.get("x-connection-reused")
+                    if reused_hdr is not None:
+                        conn_reused = reused_hdr.lower() == "true"
+                    elif resp.num_connects is not None:
+                        conn_reused = resp.num_connects == 0
+                    else:
+                        conn_reused = None
+                    dns_ms = resp.dns_ms
+                    connect_ms = resp.connect_ms
+                    tls_ms = resp.tls_ms
+                    pretransfer_ms = resp.pretransfer_ms
+                    ttfb_ms = resp.ttfb_ms
+                    num_connects = resp.num_connects
+                    http_version = resp.http_version
+                except Exception as exc:
+                    status_code = 0
+                    body_text = f"REQUEST_ERROR: {exc}"
+                    conn_id = None
+                    conn_reused = None
+                recv_perf = time.perf_counter()
+
+                anchor_ntp_epoch = self.anchor_ntp_epoch_ref[0]
+                anchor_perf = self.anchor_perf_ref[0]
+                scheduled_ntp_epoch = anchor_ntp_epoch + (scheduled_perf - anchor_perf)
+                actual_sent_ntp_epoch = anchor_ntp_epoch + (sent_perf - anchor_perf)
+                timing_error_ms = (sent_perf - scheduled_perf) * 1000.0
+                rtt_ms = (recv_perf - sent_perf) * 1000.0
+
+                base_net = self.baseline_net_rtt_ref[0]
+                net_rtt_ms = min(base_net, rtt_ms) if (base_net is not None and base_net > 0.0) else rtt_ms
+                est_arrival_epoch = actual_sent_ntp_epoch + (net_rtt_ms / 2000.0)
+                server_proc_ms = max(0.0, (ttfb_ms if ttfb_ms is not None else rtt_ms) - net_rtt_ms)
+
+                record = BurstRecord(
+                    request_index=req_idx,
+                    scheduled_ntp_epoch=scheduled_ntp_epoch,
+                    scheduled_ntp_time=format_epoch_iso(scheduled_ntp_epoch),
+                    actual_sent_ntp_epoch=actual_sent_ntp_epoch,
+                    actual_sent_ntp_time=format_epoch_iso(actual_sent_ntp_epoch),
+                    timing_error_ms=timing_error_ms,
+                    rtt_ms=rtt_ms,
+                    estimated_arrival_ntp_epoch=est_arrival_epoch,
+                    estimated_arrival_ntp_time=format_epoch_iso(est_arrival_epoch),
+                    gap_from_prev_ms=None,
+                    status_code=status_code,
+                    response_body=body_text,
+                    ntp_offset_ms=self.ntp_offset_ms,
+                    warmup_status=self.warmup_result.status_code if self.warmup_result else None,
+                    warmup_rtt_ms=self.warmup_result.rtt_ms if self.warmup_result else None,
+                    backend=self.backend_name,
+                    connection_id=conn_id,
+                    connection_reused=conn_reused,
+                    dns_ms=dns_ms,
+                    connect_ms=connect_ms,
+                    tls_ms=tls_ms,
+                    pretransfer_ms=pretransfer_ms,
+                    ttfb_ms=ttfb_ms,
+                    num_connects=num_connects,
+                    http_version=http_version,
+                    network_rtt_ms=net_rtt_ms,
+                    server_processing_ms=server_proc_ms,
+                )
+
+                with self.results_lock:
+                    self.results.append((req_idx, sent_perf, record))
+                    if self.stop_on_success and not self.stop_event.is_set():
+                        if is_order_accepted(status_code, body_text, self.config):
+                            self.stopped_holder.append(req_idx)
+                            self.stop_event.set()
+            finally:
+                if not self._shutdown and not (self.stop_on_success and self.stop_event.is_set()):
+                    self.client.prepare_request(
+                        self.method,
+                        self.order_url,
+                        headers=self.req_headers,
+                        body_bytes=self.body_bytes,
+                    )
+                with self._lock:
+                    self._busy = False
+                    self._idle_evt.set()
+
+
 def execute_scheduled_burst(
     config: dict[str, Any],
     *,
@@ -677,6 +922,16 @@ def execute_scheduled_burst(
     burst_count = max(1, int(burst_cfg.get("burst_count", 4)))
     min_gap_ms = float(burst_cfg.get("min_gap_ms", 360.0))
     max_gap_ms = max(min_gap_ms, float(burst_cfg.get("max_gap_ms", 420.0)))
+    dispatch_mode = str(burst_cfg.get("dispatch_mode", "paced")).strip().lower()
+    if dispatch_mode not in ("paced", "sequential"):
+        dispatch_mode = "paced"
+    stop_on_success = bool(burst_cfg.get("stop_on_success", True))
+    requested_pool = max(1, int(burst_cfg.get("connection_pool_size", 2)))
+    pool_size = (
+        max(1, min(burst_count, requested_pool, 3))
+        if (dispatch_mode == "paced" and burst_count > 1)
+        else 1
+    )
 
     order_url = str(req_cfg["order_url"]).strip()
     method = str(req_cfg.get("method", "POST")).strip().upper()
@@ -703,6 +958,7 @@ def execute_scheduled_burst(
     rng = random.Random(seed)
     records: list[BurstRecord] = []
     warmup_result: WarmupResult | None = None
+    stopped_early_after_index: int | None = None
 
     _emit(
         "synced",
@@ -721,188 +977,316 @@ def execute_scheduled_burst(
         burst_count=burst_count,
     )
 
-    with PreventSystemSleep(), HighResolutionTimer(1):
-        with PersistentHTTPClient(
-            backend=str(client_cfg.get("backend", "curl_cffi")),
-            impersonate=str(client_cfg.get("impersonate", "chrome")),
-            timeout_sec=float(client_cfg.get("timeout_sec", 10.0)),
-            verify_tls=bool(client_cfg.get("verify_tls", True)),
-            trust_env=bool(client_cfg.get("trust_env", False)),
-            force_ipv4=bool(client_cfg.get("force_ipv4", True)),
-            tcp_nodelay=bool(client_cfg.get("tcp_nodelay", True)),
-            preconfigure_handle=bool(client_cfg.get("preconfigure_handle", True)),
-            target_url=order_url,
-        ) as client:
-            backend_name = client.active_backend
-
-            warmup_epoch = target_epoch - warmup_lead_sec
-            now_ntp = _current_ntp_epoch()
-            if warmup_epoch > now_ntp:
-                _emit(
-                    "waiting_warmup",
-                    warmup_epoch=warmup_epoch,
-                    warmup_time=format_epoch_hms(warmup_epoch),
-                    target_epoch=target_epoch,
-                    target_time=target_time_str,
-                    backend=backend_name,
+    with PreventSystemSleep(), HighResolutionTimer(1), ExitStack() as stack:
+        clients: list[PersistentHTTPClient] = [
+            stack.enter_context(
+                PersistentHTTPClient(
+                    backend=str(client_cfg.get("backend", "curl_cffi")),
+                    impersonate=str(client_cfg.get("impersonate", "chrome")),
+                    timeout_sec=float(client_cfg.get("timeout_sec", 10.0)),
+                    verify_tls=bool(client_cfg.get("verify_tls", True)),
+                    trust_env=bool(client_cfg.get("trust_env", False)),
+                    force_ipv4=bool(client_cfg.get("force_ipv4", True)),
+                    tcp_nodelay=bool(client_cfg.get("tcp_nodelay", True)),
+                    preconfigure_handle=bool(client_cfg.get("preconfigure_handle", True)),
+                    target_url=order_url,
                 )
-                out.print(
-                    f"[dim]Waiting for pre-warm window at {format_epoch_hms(warmup_epoch)} "
-                    f"({warmup_epoch - now_ntp:.2f}s)...[/dim]"
-                )
-                # For waits >25s, re-sync NTP ~8s before warmup to eliminate local clock drift.
-                if not skip_ntp_sync and ntp_offset_override is None and (warmup_epoch - now_ntp) > 25.0:
-                    resync_epoch = warmup_epoch - 8.0
-                    _wait_until_ntp_epoch(resync_epoch, spin_ms=30.0)
-                    fresh_ntp = sync_ntp_offset(
-                        servers=timing_cfg.get("ntp_servers", []),
-                        timeout_sec=float(timing_cfg.get("ntp_timeout_sec", 2.0)),
-                        samples_per_server=ntp_samples_per_server,
-                    )
-                    if fresh_ntp.successful_count > 0:
-                        ntp_sync_result = fresh_ntp
-                        ntp_offset_sec = fresh_ntp.median_offset_sec
-                        out.print(
-                            f"[dim]Pre-warmup NTP re-sync: offset={ntp_offset_sec * 1000.0:+.2f} ms "
-                            f"({fresh_ntp.successful_count} servers, min delay="
-                            f"{fresh_ntp.best_delay_ms:.1f} ms)[/dim]"
-                            if fresh_ntp.best_delay_ms is not None
-                            else f"[dim]Pre-warmup NTP re-sync: offset={ntp_offset_sec * 1000.0:+.2f} ms "
-                            f"({fresh_ntp.successful_count} servers)[/dim]"
-                        )
-                        _emit(
-                            "synced",
-                            ntp_offset_ms=round(ntp_offset_sec * 1000.0, 3),
-                            ntp_ok=fresh_ntp.successful_count,
-                            ntp_best_delay_ms=(
-                                round(fresh_ntp.best_delay_ms, 2)
-                                if fresh_ntp.best_delay_ms is not None
-                                else None
-                            ),
-                            ntp_outliers_filtered=fresh_ntp.outliers_filtered,
-                            target_epoch=target_epoch,
-                            target_time=target_time_str,
-                            warmup_epoch=warmup_epoch,
-                            warmup_time=format_epoch_hms(warmup_epoch),
-                            burst_count=burst_count,
-                        )
-                _wait_until_ntp_epoch(warmup_epoch, spin_ms=30.0)
-
-            def _do_warmup_probe() -> tuple[HTTPResponseData, float]:
-                t_start = time.perf_counter()
-                resp_w = client.send(warmup_method, warmup_url, headers=warmup_headers)
-                return resp_w, (time.perf_counter() - t_start) * 1000.0
-
-            heartbeats_sent = 0
-            warm_keepalive_rtt_ms: float | None = None
-            conn_closed_warn = False
-
-            try:
-                warm_resp, warm_rtt_ms = _do_warmup_probe()
-                heartbeats_sent = 1
-                reused_hdr = warm_resp.headers.get("x-connection-reused")
-                conn_hdr = warm_resp.headers.get("connection", "").lower()
-                if warm_resp.status_code == 404 or "close" in conn_hdr:
-                    conn_closed_warn = True
-                    out.print(
-                        "[yellow]Warmup warning:[/yellow] server returned "
-                        f"HTTP {warm_resp.status_code} (Connection={conn_hdr or 'default'}). "
-                        "Consider configuring a valid 200 OK warmup_url for guaranteed keep-alive."
-                    )
-                warmup_result = WarmupResult(
-                    url=warmup_url,
-                    method=warmup_method,
-                    status_code=warm_resp.status_code,
-                    rtt_ms=warm_rtt_ms,
-                    connection_id=warm_resp.headers.get("x-connection-id"),
-                    connection_reused=(
-                        (reused_hdr.lower() == "true")
-                        if reused_hdr
-                        else (warm_resp.num_connects == 0 if warm_resp.num_connects is not None else None)
-                    ),
-                    connect_ms=warm_resp.connect_ms,
-                    tls_ms=warm_resp.tls_ms,
-                    heartbeats_count=heartbeats_sent,
-                    connection_closed_warning=conn_closed_warn,
-                )
-                out.print(
-                    f"[cyan]Pre-warm completed:[/cyan] {warmup_method} {warmup_url} "
-                    f"-> HTTP {warm_resp.status_code} in {warm_rtt_ms:.2f} ms"
-                )
-            except Exception as exc:
-                warmup_result = WarmupResult(
-                    url=warmup_url,
-                    method=warmup_method,
-                    status_code=None,
-                    rtt_ms=None,
-                    error=str(exc),
-                )
-                out.print(f"[yellow]Pre-warm failed (continuing):[/yellow] {exc}")
-
-            # Multi-stage keep-alive heartbeats when warmup_lead_sec > 3.0s
-            # Keeps LB keep-alive, TCP cwnd, and Wi-Fi/LTE radio awake right up to T - 1.5s.
-            if warmup_lead_sec > 3.0 and warmup_result is not None and warmup_result.error is None:
-                heartbeat_epochs: list[float] = []
-                final_hb_epoch = target_epoch - min(final_heartbeat_lead_sec, warmup_lead_sec - 1.0)
-                if final_hb_epoch > _current_ntp_epoch() + 0.5:
-                    t_cursor = _current_ntp_epoch() + keepalive_interval_sec
-                    while t_cursor < final_hb_epoch - 1.5:
-                        heartbeat_epochs.append(t_cursor)
-                        t_cursor += keepalive_interval_sec
-                    heartbeat_epochs.append(final_hb_epoch)
-
-                for hb_epoch in heartbeat_epochs:
-                    if hb_epoch > _current_ntp_epoch() + 0.05:
-                        _wait_until_ntp_epoch(hb_epoch, spin_ms=20.0)
-                    if target_epoch - _current_ntp_epoch() < 0.6:
-                        break
-                    try:
-                        hb_resp, hb_rtt_ms = _do_warmup_probe()
-                        heartbeats_sent += 1
-                        warm_keepalive_rtt_ms = hb_rtt_ms
-                        warmup_result.warm_rtt_ms = warm_keepalive_rtt_ms
-                        warmup_result.heartbeats_count = heartbeats_sent
-                        if hb_resp.headers.get("x-connection-id"):
-                            warmup_result.connection_id = hb_resp.headers.get("x-connection-id")
-                    except Exception:
-                        pass
-
-            _emit(
-                "warmup_done",
-                warmup_url=warmup_url,
-                warmup_method=warmup_method,
-                warmup_status=warmup_result.status_code if warmup_result else None,
-                warmup_rtt_ms=(
-                    round(warmup_result.rtt_ms, 2)
-                    if (warmup_result and warmup_result.rtt_ms is not None)
-                    else None
-                ),
-                warm_keepalive_rtt_ms=(
-                    round(warmup_result.warm_rtt_ms, 2)
-                    if (warmup_result and warmup_result.warm_rtt_ms is not None)
-                    else None
-                ),
-                heartbeats_count=warmup_result.heartbeats_count if warmup_result else 0,
-                connection_closed_warning=(
-                    warmup_result.connection_closed_warning if warmup_result else False
-                ),
-                warmup_error=warmup_result.error if warmup_result else None,
             )
+            for _ in range(pool_size)
+        ]
+        client = clients[0]
+        backend_name = client.active_backend
 
-            remaining_to_target = target_epoch - _current_ntp_epoch()
+        warmup_epoch = target_epoch - warmup_lead_sec
+        now_ntp = _current_ntp_epoch()
+        if warmup_epoch > now_ntp:
             _emit(
-                "armed",
+                "waiting_warmup",
+                warmup_epoch=warmup_epoch,
+                warmup_time=format_epoch_hms(warmup_epoch),
                 target_epoch=target_epoch,
                 target_time=target_time_str,
-                remaining_sec=round(max(0.0, remaining_to_target), 3),
-                burst_count=burst_count,
                 backend=backend_name,
             )
             out.print(
-                f"[bold green]Armed:[/bold green] {burst_count} sequential {method} requests "
-                f"starting at {target_time_str} (in {max(0.0, remaining_to_target):.3f}s)"
+                f"[dim]Waiting for pre-warm window at {format_epoch_hms(warmup_epoch)} "
+                f"({warmup_epoch - now_ntp:.2f}s)...[/dim]"
             )
+            # For waits >25s, re-sync NTP ~8s before warmup to eliminate local clock drift.
+            if not skip_ntp_sync and ntp_offset_override is None and (warmup_epoch - now_ntp) > 25.0:
+                resync_epoch = warmup_epoch - 8.0
+                _wait_until_ntp_epoch(resync_epoch, spin_ms=30.0)
+                fresh_ntp = sync_ntp_offset(
+                    servers=timing_cfg.get("ntp_servers", []),
+                    timeout_sec=float(timing_cfg.get("ntp_timeout_sec", 2.0)),
+                    samples_per_server=ntp_samples_per_server,
+                )
+                if fresh_ntp.successful_count > 0:
+                    ntp_sync_result = fresh_ntp
+                    ntp_offset_sec = fresh_ntp.median_offset_sec
+                    out.print(
+                        f"[dim]Pre-warmup NTP re-sync: offset={ntp_offset_sec * 1000.0:+.2f} ms "
+                        f"({fresh_ntp.successful_count} servers, min delay="
+                        f"{fresh_ntp.best_delay_ms:.1f} ms)[/dim]"
+                        if fresh_ntp.best_delay_ms is not None
+                        else f"[dim]Pre-warmup NTP re-sync: offset={ntp_offset_sec * 1000.0:+.2f} ms "
+                        f"({fresh_ntp.successful_count} servers)[/dim]"
+                    )
+                    _emit(
+                        "synced",
+                        ntp_offset_ms=round(ntp_offset_sec * 1000.0, 3),
+                        ntp_ok=fresh_ntp.successful_count,
+                        ntp_best_delay_ms=(
+                            round(fresh_ntp.best_delay_ms, 2)
+                            if fresh_ntp.best_delay_ms is not None
+                            else None
+                        ),
+                        ntp_outliers_filtered=fresh_ntp.outliers_filtered,
+                        target_epoch=target_epoch,
+                        target_time=target_time_str,
+                        warmup_epoch=warmup_epoch,
+                        warmup_time=format_epoch_hms(warmup_epoch),
+                        burst_count=burst_count,
+                    )
+            _wait_until_ntp_epoch(warmup_epoch, spin_ms=30.0)
 
+        def _do_warmup_probe(target_client: PersistentHTTPClient) -> tuple[HTTPResponseData, float]:
+            t_start = time.perf_counter()
+            resp_w = target_client.send(warmup_method, warmup_url, headers=warmup_headers)
+            return resp_w, (time.perf_counter() - t_start) * 1000.0
+
+        heartbeats_sent = 0
+        warm_keepalive_rtt_ms: float | None = None
+        conn_closed_warn = False
+
+        try:
+            warm_resp, warm_rtt_ms = _do_warmup_probe(client)
+            heartbeats_sent = 1
+            reused_hdr = warm_resp.headers.get("x-connection-reused")
+            conn_hdr = warm_resp.headers.get("connection", "").lower()
+            if warm_resp.status_code == 404 or "close" in conn_hdr:
+                conn_closed_warn = True
+                out.print(
+                    "[yellow]Warmup warning:[/yellow] server returned "
+                    f"HTTP {warm_resp.status_code} (Connection={conn_hdr or 'default'}). "
+                    "Consider configuring a valid 200 OK warmup_url for guaranteed keep-alive."
+                )
+            warmup_result = WarmupResult(
+                url=warmup_url,
+                method=warmup_method,
+                status_code=warm_resp.status_code,
+                rtt_ms=warm_rtt_ms,
+                connection_id=warm_resp.headers.get("x-connection-id"),
+                connection_reused=(
+                    (reused_hdr.lower() == "true")
+                    if reused_hdr
+                    else (warm_resp.num_connects == 0 if warm_resp.num_connects is not None else None)
+                ),
+                connect_ms=warm_resp.connect_ms,
+                tls_ms=warm_resp.tls_ms,
+                heartbeats_count=heartbeats_sent,
+                connection_closed_warning=conn_closed_warn,
+            )
+            out.print(
+                f"[cyan]Pre-warm completed:[/cyan] {warmup_method} {warmup_url} "
+                f"-> HTTP {warm_resp.status_code} in {warm_rtt_ms:.2f} ms"
+            )
+            # Also pre-warm secondary pool connections so they have hot TCP/TLS sockets ready
+            for sec_client in clients[1:]:
+                if target_epoch - _current_ntp_epoch() < 0.8:
+                    break
+                try:
+                    _do_warmup_probe(sec_client)
+                except Exception:
+                    pass
+        except Exception as exc:
+            warmup_result = WarmupResult(
+                url=warmup_url,
+                method=warmup_method,
+                status_code=None,
+                rtt_ms=None,
+                error=str(exc),
+            )
+            out.print(f"[yellow]Pre-warm failed (continuing):[/yellow] {exc}")
+
+        # Multi-stage keep-alive heartbeats when warmup_lead_sec > 3.0s
+        if warmup_lead_sec > 3.0 and warmup_result is not None and warmup_result.error is None:
+            heartbeat_epochs: list[float] = []
+            final_hb_epoch = target_epoch - min(final_heartbeat_lead_sec, warmup_lead_sec - 1.0)
+            if final_hb_epoch > _current_ntp_epoch() + 0.5:
+                t_cursor = _current_ntp_epoch() + keepalive_interval_sec
+                while t_cursor < final_hb_epoch - 1.5:
+                    heartbeat_epochs.append(t_cursor)
+                    t_cursor += keepalive_interval_sec
+                heartbeat_epochs.append(final_hb_epoch)
+
+            for hb_idx, hb_epoch in enumerate(heartbeat_epochs):
+                if hb_epoch > _current_ntp_epoch() + 0.05:
+                    _wait_until_ntp_epoch(hb_epoch, spin_ms=20.0)
+                if target_epoch - _current_ntp_epoch() < 0.6:
+                    break
+                try:
+                    hb_resp, hb_rtt_ms = _do_warmup_probe(client)
+                    heartbeats_sent += 1
+                    warm_keepalive_rtt_ms = hb_rtt_ms
+                    warmup_result.warm_rtt_ms = warm_keepalive_rtt_ms
+                    warmup_result.heartbeats_count = heartbeats_sent
+                    if hb_resp.headers.get("x-connection-id"):
+                        warmup_result.connection_id = hb_resp.headers.get("x-connection-id")
+                    # On the final heartbeat, keep secondary pool sockets warm as well
+                    if hb_idx == len(heartbeat_epochs) - 1:
+                        for sec_client in clients[1:]:
+                            if target_epoch - _current_ntp_epoch() < 0.5:
+                                break
+                            try:
+                                _do_warmup_probe(sec_client)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+
+        # Baseline pure network RTT (prefer warm keep-alive heartbeat, else TCP connect_ms)
+        baseline_net_rtt_ms: float | None = None
+        if warm_keepalive_rtt_ms is not None and warm_keepalive_rtt_ms > 0.0:
+            baseline_net_rtt_ms = warm_keepalive_rtt_ms
+        elif warmup_result is not None and warmup_result.connect_ms is not None and warmup_result.connect_ms > 0.0:
+            baseline_net_rtt_ms = warmup_result.connect_ms
+
+        _emit(
+            "warmup_done",
+            warmup_url=warmup_url,
+            warmup_method=warmup_method,
+            warmup_status=warmup_result.status_code if warmup_result else None,
+            warmup_rtt_ms=(
+                round(warmup_result.rtt_ms, 2)
+                if (warmup_result and warmup_result.rtt_ms is not None)
+                else None
+            ),
+            warm_keepalive_rtt_ms=(
+                round(warmup_result.warm_rtt_ms, 2)
+                if (warmup_result and warmup_result.warm_rtt_ms is not None)
+                else None
+            ),
+            heartbeats_count=warmup_result.heartbeats_count if warmup_result else 0,
+            connection_closed_warning=(
+                warmup_result.connection_closed_warning if warmup_result else False
+            ),
+            warmup_error=warmup_result.error if warmup_result else None,
+        )
+
+        remaining_to_target = target_epoch - _current_ntp_epoch()
+        _emit(
+            "armed",
+            target_epoch=target_epoch,
+            target_time=target_time_str,
+            remaining_sec=round(max(0.0, remaining_to_target), 3),
+            burst_count=burst_count,
+            backend=backend_name,
+            dispatch_mode=dispatch_mode,
+        )
+        out.print(
+            f"[bold green]Armed:[/bold green] {burst_count} {dispatch_mode} {method} requests "
+            f"starting at {target_time_str} (in {max(0.0, remaining_to_target):.3f}s)"
+        )
+
+        ntp_offset_ms = ntp_offset_sec * 1000.0
+
+        if dispatch_mode == "paced" and burst_count > 1:
+            stop_event = threading.Event()
+            results_lock = threading.Lock()
+            paced_results: list[tuple[int, float, BurstRecord]] = []
+            stopped_holder: list[int] = []
+            anchor_ntp_epoch_ref: list[float] = [0.0]
+            anchor_perf_ref: list[float] = [0.0]
+            baseline_net_rtt_ref: list[float | None] = [baseline_net_rtt_ms]
+
+            slots = [
+                _PacedWorkerSlot(
+                    slot_index=s_idx,
+                    client=c_inst,
+                    method=method,
+                    order_url=order_url,
+                    req_headers=req_headers,
+                    body_bytes=body_bytes,
+                    config=config,
+                    stop_on_success=stop_on_success,
+                    stop_event=stop_event,
+                    results_lock=results_lock,
+                    results=paced_results,
+                    stopped_holder=stopped_holder,
+                    anchor_ntp_epoch_ref=anchor_ntp_epoch_ref,
+                    anchor_perf_ref=anchor_perf_ref,
+                    ntp_offset_ms=ntp_offset_ms,
+                    warmup_result=warmup_result,
+                    baseline_net_rtt_ref=baseline_net_rtt_ref,
+                    backend_name=backend_name,
+                )
+                for s_idx, c_inst in enumerate(clients)
+            ]
+            for slot in slots:
+                slot.start()
+
+            try:
+                while True:
+                    rem = target_epoch - _current_ntp_epoch()
+                    if rem <= 1.0:
+                        break
+                    time.sleep(min(rem - 0.8, 0.5))
+
+                anchor_ntp_epoch, anchor_perf = _anchor_ntp_perf()
+                anchor_ntp_epoch_ref[0] = anchor_ntp_epoch
+                anchor_perf_ref[0] = anchor_perf
+                target_perf = anchor_perf + (target_epoch - anchor_ntp_epoch)
+
+                scheduled_perfs: list[float] = [target_perf]
+                for _ in range(1, burst_count):
+                    gap_ms = rng.uniform(min_gap_ms, max_gap_ms)
+                    scheduled_perfs.append(scheduled_perfs[-1] + (gap_ms / 1000.0))
+
+                handover_lead_sec = 0.003  # wake worker 3ms early so worker finishes final spin
+                for idx, sched_perf in enumerate(scheduled_perfs):
+                    if stop_on_success and stop_event.is_set():
+                        break
+                    handover_perf = sched_perf - handover_lead_sec
+                    if time.perf_counter() < handover_perf:
+                        if not _wait_perf_interruptible(
+                            handover_perf,
+                            spin_window_ms=spin_window_ms,
+                            stop_event=stop_event,
+                        ):
+                            break
+                    if stop_on_success and stop_event.is_set():
+                        break
+
+                    # Prefer lowest-indexed idle slot (Slot #0 reused whenever free)
+                    dispatched = False
+                    while not dispatched:
+                        if stop_on_success and stop_event.is_set():
+                            break
+                        for slot in slots:
+                            if slot.try_dispatch(idx + 1, sched_perf):
+                                dispatched = True
+                                break
+                        if not dispatched:
+                            time.sleep(0.001)
+
+                for slot in slots:
+                    slot.wait_idle()
+            finally:
+                for slot in slots:
+                    slot.shutdown()
+
+            paced_results.sort(key=lambda item: item[0])
+            prev_sent_perf: float | None = None
+            for _, s_perf, rec in paced_results:
+                if prev_sent_perf is not None:
+                    rec.gap_from_prev_ms = (s_perf - prev_sent_perf) * 1000.0
+                records.append(rec)
+                prev_sent_perf = s_perf
+
+            if stopped_holder:
+                stopped_early_after_index = min(stopped_holder)
+        else:
             while True:
                 rem = target_epoch - _current_ntp_epoch()
                 if rem <= 1.0:
@@ -912,8 +1296,7 @@ def execute_scheduled_burst(
             anchor_ntp_epoch, anchor_perf = _anchor_ntp_perf()
             target_perf = anchor_perf + (target_epoch - anchor_ntp_epoch)
 
-            prev_sent_perf: float | None = None
-            ntp_offset_ms = ntp_offset_sec * 1000.0
+            prev_sent_perf = None
 
             for idx in range(burst_count):
                 if idx == 0:
@@ -923,7 +1306,6 @@ def execute_scheduled_burst(
                     gap_ms = rng.uniform(min_gap_ms, max_gap_ms)
                     scheduled_perf = prev_sent_perf + (gap_ms / 1000.0)
 
-                # Pre-configure libcurl handle BEFORE spinning so trigger executes c.perform() directly
                 client.prepare_request(
                     method,
                     order_url,
@@ -935,13 +1317,13 @@ def execute_scheduled_burst(
                     precise_wait_perf(scheduled_perf, spin_window_ms=spin_window_ms)
 
                 sent_perf = time.perf_counter()
-                dns_ms: float | None = None
-                connect_ms: float | None = None
-                tls_ms: float | None = None
-                pretransfer_ms: float | None = None
-                ttfb_ms: float | None = None
-                num_connects: int | None = None
-                http_version: str | None = None
+                dns_ms = None
+                connect_ms = None
+                tls_ms = None
+                pretransfer_ms = None
+                ttfb_ms = None
+                num_connects = None
+                http_version = None
                 try:
                     resp = client.send_prepared(
                         method,
@@ -977,7 +1359,13 @@ def execute_scheduled_burst(
                 actual_sent_ntp_epoch = anchor_ntp_epoch + (sent_perf - anchor_perf)
                 timing_error_ms = (sent_perf - scheduled_perf) * 1000.0
                 rtt_ms = (recv_perf - sent_perf) * 1000.0
-                est_arrival_epoch = actual_sent_ntp_epoch + (rtt_ms / 2000.0)
+                net_rtt_ms = (
+                    min(baseline_net_rtt_ms, rtt_ms)
+                    if (baseline_net_rtt_ms is not None and baseline_net_rtt_ms > 0.0)
+                    else rtt_ms
+                )
+                est_arrival_epoch = actual_sent_ntp_epoch + (net_rtt_ms / 2000.0)
+                server_proc_ms = max(0.0, (ttfb_ms if ttfb_ms is not None else rtt_ms) - net_rtt_ms)
                 gap_from_prev_ms = (
                     (sent_perf - prev_sent_perf) * 1000.0 if prev_sent_perf is not None else None
                 )
@@ -1009,9 +1397,15 @@ def execute_scheduled_burst(
                         ttfb_ms=ttfb_ms,
                         num_connects=num_connects,
                         http_version=http_version,
+                        network_rtt_ms=net_rtt_ms,
+                        server_processing_ms=server_proc_ms,
                     )
                 )
                 prev_sent_perf = sent_perf
+
+                if stop_on_success and is_order_accepted(status_code, body_text, config):
+                    stopped_early_after_index = idx + 1
+                    break
 
     resolved_log_path = log_path or _resolve_log_path(str(log_cfg.get("log_dir", "logs")))
     _write_jsonl_log(records, resolved_log_path)
@@ -1024,11 +1418,13 @@ def execute_scheduled_burst(
         warmup=warmup_result,
         records=records,
         log_path=resolved_log_path,
+        stopped_early_after_index=stopped_early_after_index,
     )
     print_execution_summary(report, console=out)
     _emit(
         "completed",
         log_path=str(resolved_log_path),
         record_count=len(records),
+        stopped_early_after_index=stopped_early_after_index,
     )
     return report
