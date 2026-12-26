@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import math
 import socket
 import statistics
@@ -10,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import ntplib
@@ -145,6 +146,106 @@ class PreventSystemSleep:
                 self._kernel32.SetThreadExecutionState(self.ES_CONTINUOUS)
             finally:
                 self._active = False
+
+
+def elevate_current_thread_priority() -> Callable[[], None]:
+    """Elevates current Windows thread priority to THREAD_PRIORITY_HIGHEST.
+
+    Returns a zero-argument restore callback (safe no-op on non-Windows platforms).
+    """
+    if sys.platform != "win32":
+        return lambda: None
+
+    THREAD_PRIORITY_HIGHEST = 2
+    THREAD_PRIORITY_ERROR_RETURN = 0x7FFFFFFF
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentThread.argtypes = []
+        kernel32.GetCurrentThread.restype = ctypes.c_void_p
+        kernel32.GetThreadPriority.argtypes = [ctypes.c_void_p]
+        kernel32.GetThreadPriority.restype = ctypes.c_int
+        kernel32.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        kernel32.SetThreadPriority.restype = ctypes.c_int
+
+        thread_handle = kernel32.GetCurrentThread()
+        prev_prio = int(kernel32.GetThreadPriority(thread_handle))
+        ok = bool(kernel32.SetThreadPriority(thread_handle, THREAD_PRIORITY_HIGHEST))
+        if not ok or prev_prio == THREAD_PRIORITY_ERROR_RETURN:
+            return lambda: None
+
+        def _restore() -> None:
+            try:
+                kernel32.SetThreadPriority(kernel32.GetCurrentThread(), prev_prio)
+            except OSError:
+                pass
+
+        return _restore
+    except OSError:
+        return lambda: None
+
+
+class HighPriorityExecution:
+    """Temporarily elevates Windows process (HIGH_PRIORITY_CLASS) and thread priority."""
+
+    HIGH_PRIORITY_CLASS = 0x00000080
+
+    def __init__(self) -> None:
+        self._kernel32: Any = None
+        self._prev_proc_prio: int | None = None
+        self._restore_thread: Callable[[], None] = lambda: None
+
+    def __enter__(self) -> HighPriorityExecution:
+        if sys.platform == "win32":
+            try:
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.GetCurrentProcess.argtypes = []
+                k32.GetCurrentProcess.restype = ctypes.c_void_p
+                k32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+                k32.GetPriorityClass.restype = ctypes.c_uint32
+                k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                k32.SetPriorityClass.restype = ctypes.c_int
+                self._kernel32 = k32
+
+                proc_handle = k32.GetCurrentProcess()
+                prev = int(k32.GetPriorityClass(proc_handle))
+                if prev != 0 and prev != self.HIGH_PRIORITY_CLASS:
+                    if k32.SetPriorityClass(proc_handle, self.HIGH_PRIORITY_CLASS):
+                        self._prev_proc_prio = prev
+            except OSError:
+                self._prev_proc_prio = None
+            self._restore_thread = elevate_current_thread_priority()
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        try:
+            self._restore_thread()
+        finally:
+            if self._prev_proc_prio is not None and self._kernel32 is not None:
+                try:
+                    proc_handle = self._kernel32.GetCurrentProcess()
+                    self._kernel32.SetPriorityClass(proc_handle, self._prev_proc_prio)
+                except OSError:
+                    pass
+                finally:
+                    self._prev_proc_prio = None
+
+
+class PauseGC:
+    """Runs a clean GC cycle once and disables Python GC during the critical firing window."""
+
+    def __init__(self) -> None:
+        self._was_enabled = False
+
+    def __enter__(self) -> PauseGC:
+        self._was_enabled = gc.isenabled()
+        if self._was_enabled:
+            gc.collect()
+            gc.disable()
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        if self._was_enabled:
+            gc.enable()
 
 
 def _query_single_ntp(

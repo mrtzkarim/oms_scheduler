@@ -605,6 +605,19 @@
               <label for="safetyBufferInput">حاشیه کالیبراسیون (ms)</label>
               <input id="safetyBufferInput" type="number" step="1" class="ltr" />
             </div>
+            <div class="field">
+              <label for="dispatchModeSelect">حالت ارسال Burst</label>
+              <select id="dispatchModeSelect" class="ltr">
+                <option value="paced">paced (موازی زمان‌بندی‌شده)</option>
+                <option value="sequential">sequential (پشت‌سرهم)</option>
+              </select>
+            </div>
+            <div class="field" style="justify-content: flex-end;">
+              <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 18px;">
+                <input id="stopOnSuccessInput" type="checkbox" style="width: auto;" />
+                <span>توقف خودکار پس از ثبت موفق</span>
+              </label>
+            </div>
           </div>
 
           <div class="field" style="margin-bottom: 10px;">
@@ -858,6 +871,8 @@
       document.getElementById("maxGapInput").value = burst.max_gap_ms ?? 420;
       document.getElementById("backendSelect").value = client.backend || "curl_cffi";
       document.getElementById("safetyBufferInput").value = cal.safety_buffer_ms ?? 15;
+      document.getElementById("dispatchModeSelect").value = burst.dispatch_mode || "paced";
+      document.getElementById("stopOnSuccessInput").checked = burst.stop_on_success !== false;
       document.getElementById("rawPayloadInput").value =
         typeof req.payload === "string" ? req.payload : JSON.stringify(req.payload ?? {}, null, 2);
     }
@@ -1030,6 +1045,8 @@
               burst_count: Number(document.getElementById("burstCountInput").value),
               min_gap_ms: Number(document.getElementById("minGapInput").value),
               max_gap_ms: Number(document.getElementById("maxGapInput").value),
+              dispatch_mode: document.getElementById("dispatchModeSelect").value,
+              stop_on_success: document.getElementById("stopOnSuccessInput").checked,
             },
             client: { backend: document.getElementById("backendSelect").value },
             calibration: { safety_buffer_ms: Number(document.getElementById("safetyBufferInput").value) },
@@ -1091,9 +1108,17 @@
         }
       }
       const c = state.config;
+      const jwt = state.jwt_status;
+      let jwtWarnHtml = "";
+      if (jwt && jwt.is_expired) {
+        jwtWarnHtml = `<div style="margin-bottom: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(239,68,68,0.16); color: #f87171; font-weight: 600;">هشدار: توکن احراز هویت (JWT) منقضی شده است (${esc(jwt.exp_iso)}). پیش از ارسال، cURL تازه وارد کنید!</div>`;
+      } else if (jwt && jwt.expires_before_target) {
+        jwtWarnHtml = `<div style="margin-bottom: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(245,158,11,0.16); color: #fbbf24; font-weight: 600;">هشدار: توکن احراز هویت (JWT) در ${esc(jwt.exp_iso)} یعنی پیش از ساعت هدف منقضی می‌شود!</div>`;
+      }
       document.getElementById("confirmPreview").innerHTML = `
+        ${jwtWarnHtml}
         <div><strong>ساعت هدف:</strong> <span class="mono">${esc(c.timing.target_time)}</span></div>
-        <div><strong>ارسال:</strong> ${c.burst.burst_count} درخواست (${c.burst.min_gap_ms} تا ${c.burst.max_gap_ms} ms)</div>
+        <div><strong>ارسال:</strong> ${c.burst.burst_count} درخواست (${c.burst.min_gap_ms} تا ${c.burst.max_gap_ms} ms · ${esc(c.burst.dispatch_mode || "paced")})</div>
         <div style="margin-top: 6px;"><strong>آدرس:</strong> <span class="mono">${esc(c.request.order_url)}</span></div>
         <pre class="mono" style="margin: 8px 0 0; white-space: pre-wrap;">${esc(JSON.stringify(c.request.payload, null, 2))}</pre>
       `;
@@ -1182,7 +1207,14 @@
 
     refresh(true);
     setInterval(() => {
-      if (state?.job?.state === "running" || document.visibilityState === "visible") {
+      const job = state?.job;
+      if (job?.state === "running" && job?.stage === "armed" && job?.target_epoch) {
+        const remSec = job.target_epoch - (Date.now() + clockOffsetMs) / 1000;
+        if (remSec < 5.0 && remSec > -0.5) {
+          return;
+        }
+      }
+      if (job?.state === "running" || document.visibilityState === "visible") {
         refresh(false);
       }
     }, 600);

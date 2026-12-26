@@ -172,6 +172,7 @@ def action_network_benchmark(console: Console) -> None:
     ntp = sync_ntp_offset(
         servers=timing_cfg.get("ntp_servers", []),
         timeout_sec=float(timing_cfg.get("ntp_timeout_sec", 2.0)),
+        samples_per_server=max(1, int(timing_cfg.get("ntp_samples_per_server", 5))),
     )
 
     ntp_table = Table(title="NTP Synchronization")

@@ -17,10 +17,13 @@ from rich.table import Table
 
 from calibrator import is_order_accepted
 from clock_sync import (
+    HighPriorityExecution,
     HighResolutionTimer,
     NTPSyncResult,
+    PauseGC,
     PreventSystemSleep,
     derive_base_url,
+    elevate_current_thread_priority,
     format_epoch_hms,
     format_epoch_iso,
     parse_target_time,
@@ -715,6 +718,13 @@ class _PacedWorkerSlot:
         self._thread.join(timeout=15.0)
 
     def _run_loop(self) -> None:
+        restore_prio = elevate_current_thread_priority()
+        try:
+            self._run_loop_inner()
+        finally:
+            restore_prio()
+
+    def _run_loop_inner(self) -> None:
         self.client.prepare_request(
             self.method,
             self.order_url,
@@ -977,7 +987,7 @@ def execute_scheduled_burst(
         burst_count=burst_count,
     )
 
-    with PreventSystemSleep(), HighResolutionTimer(1), ExitStack() as stack:
+    with PreventSystemSleep(), HighResolutionTimer(1), HighPriorityExecution(), ExitStack() as stack:
         clients: list[PersistentHTTPClient] = [
             stack.enter_context(
                 PersistentHTTPClient(
@@ -1244,34 +1254,35 @@ def execute_scheduled_burst(
                     scheduled_perfs.append(scheduled_perfs[-1] + (gap_ms / 1000.0))
 
                 handover_lead_sec = 0.003  # wake worker 3ms early so worker finishes final spin
-                for idx, sched_perf in enumerate(scheduled_perfs):
-                    if stop_on_success and stop_event.is_set():
-                        break
-                    handover_perf = sched_perf - handover_lead_sec
-                    if time.perf_counter() < handover_perf:
-                        if not _wait_perf_interruptible(
-                            handover_perf,
-                            spin_window_ms=spin_window_ms,
-                            stop_event=stop_event,
-                        ):
-                            break
-                    if stop_on_success and stop_event.is_set():
-                        break
-
-                    # Prefer lowest-indexed idle slot (Slot #0 reused whenever free)
-                    dispatched = False
-                    while not dispatched:
+                with PauseGC():
+                    for idx, sched_perf in enumerate(scheduled_perfs):
                         if stop_on_success and stop_event.is_set():
                             break
-                        for slot in slots:
-                            if slot.try_dispatch(idx + 1, sched_perf):
-                                dispatched = True
+                        handover_perf = sched_perf - handover_lead_sec
+                        if time.perf_counter() < handover_perf:
+                            if not _wait_perf_interruptible(
+                                handover_perf,
+                                spin_window_ms=spin_window_ms,
+                                stop_event=stop_event,
+                            ):
                                 break
-                        if not dispatched:
-                            time.sleep(0.001)
+                        if stop_on_success and stop_event.is_set():
+                            break
 
-                for slot in slots:
-                    slot.wait_idle()
+                        # Prefer lowest-indexed idle slot (Slot #0 reused whenever free)
+                        dispatched = False
+                        while not dispatched:
+                            if stop_on_success and stop_event.is_set():
+                                break
+                            for slot in slots:
+                                if slot.try_dispatch(idx + 1, sched_perf):
+                                    dispatched = True
+                                    break
+                            if not dispatched:
+                                time.sleep(0.001)
+
+                    for slot in slots:
+                        slot.wait_idle()
             finally:
                 for slot in slots:
                     slot.shutdown()
@@ -1298,114 +1309,115 @@ def execute_scheduled_burst(
 
             prev_sent_perf = None
 
-            for idx in range(burst_count):
-                if idx == 0:
-                    scheduled_perf = target_perf
-                else:
-                    assert prev_sent_perf is not None
-                    gap_ms = rng.uniform(min_gap_ms, max_gap_ms)
-                    scheduled_perf = prev_sent_perf + (gap_ms / 1000.0)
+            with PauseGC():
+                for idx in range(burst_count):
+                    if idx == 0:
+                        scheduled_perf = target_perf
+                    else:
+                        assert prev_sent_perf is not None
+                        gap_ms = rng.uniform(min_gap_ms, max_gap_ms)
+                        scheduled_perf = prev_sent_perf + (gap_ms / 1000.0)
 
-                client.prepare_request(
-                    method,
-                    order_url,
-                    headers=req_headers,
-                    body_bytes=body_bytes,
-                )
-
-                if time.perf_counter() < scheduled_perf:
-                    precise_wait_perf(scheduled_perf, spin_window_ms=spin_window_ms)
-
-                sent_perf = time.perf_counter()
-                dns_ms = None
-                connect_ms = None
-                tls_ms = None
-                pretransfer_ms = None
-                ttfb_ms = None
-                num_connects = None
-                http_version = None
-                try:
-                    resp = client.send_prepared(
+                    client.prepare_request(
                         method,
                         order_url,
                         headers=req_headers,
                         body_bytes=body_bytes,
                     )
-                    status_code = resp.status_code
-                    body_text = resp.body_text
-                    conn_id = resp.headers.get("x-connection-id")
-                    reused_hdr = resp.headers.get("x-connection-reused")
-                    if reused_hdr is not None:
-                        conn_reused = reused_hdr.lower() == "true"
-                    elif resp.num_connects is not None:
-                        conn_reused = resp.num_connects == 0
-                    else:
+
+                    if time.perf_counter() < scheduled_perf:
+                        precise_wait_perf(scheduled_perf, spin_window_ms=spin_window_ms)
+
+                    sent_perf = time.perf_counter()
+                    dns_ms = None
+                    connect_ms = None
+                    tls_ms = None
+                    pretransfer_ms = None
+                    ttfb_ms = None
+                    num_connects = None
+                    http_version = None
+                    try:
+                        resp = client.send_prepared(
+                            method,
+                            order_url,
+                            headers=req_headers,
+                            body_bytes=body_bytes,
+                        )
+                        status_code = resp.status_code
+                        body_text = resp.body_text
+                        conn_id = resp.headers.get("x-connection-id")
+                        reused_hdr = resp.headers.get("x-connection-reused")
+                        if reused_hdr is not None:
+                            conn_reused = reused_hdr.lower() == "true"
+                        elif resp.num_connects is not None:
+                            conn_reused = resp.num_connects == 0
+                        else:
+                            conn_reused = None
+                        dns_ms = resp.dns_ms
+                        connect_ms = resp.connect_ms
+                        tls_ms = resp.tls_ms
+                        pretransfer_ms = resp.pretransfer_ms
+                        ttfb_ms = resp.ttfb_ms
+                        num_connects = resp.num_connects
+                        http_version = resp.http_version
+                    except Exception as exc:
+                        status_code = 0
+                        body_text = f"REQUEST_ERROR: {exc}"
+                        conn_id = None
                         conn_reused = None
-                    dns_ms = resp.dns_ms
-                    connect_ms = resp.connect_ms
-                    tls_ms = resp.tls_ms
-                    pretransfer_ms = resp.pretransfer_ms
-                    ttfb_ms = resp.ttfb_ms
-                    num_connects = resp.num_connects
-                    http_version = resp.http_version
-                except Exception as exc:
-                    status_code = 0
-                    body_text = f"REQUEST_ERROR: {exc}"
-                    conn_id = None
-                    conn_reused = None
-                recv_perf = time.perf_counter()
+                    recv_perf = time.perf_counter()
 
-                scheduled_ntp_epoch = anchor_ntp_epoch + (scheduled_perf - anchor_perf)
-                actual_sent_ntp_epoch = anchor_ntp_epoch + (sent_perf - anchor_perf)
-                timing_error_ms = (sent_perf - scheduled_perf) * 1000.0
-                rtt_ms = (recv_perf - sent_perf) * 1000.0
-                net_rtt_ms = (
-                    min(baseline_net_rtt_ms, rtt_ms)
-                    if (baseline_net_rtt_ms is not None and baseline_net_rtt_ms > 0.0)
-                    else rtt_ms
-                )
-                est_arrival_epoch = actual_sent_ntp_epoch + (net_rtt_ms / 2000.0)
-                server_proc_ms = max(0.0, (ttfb_ms if ttfb_ms is not None else rtt_ms) - net_rtt_ms)
-                gap_from_prev_ms = (
-                    (sent_perf - prev_sent_perf) * 1000.0 if prev_sent_perf is not None else None
-                )
-
-                records.append(
-                    BurstRecord(
-                        request_index=idx + 1,
-                        scheduled_ntp_epoch=scheduled_ntp_epoch,
-                        scheduled_ntp_time=format_epoch_iso(scheduled_ntp_epoch),
-                        actual_sent_ntp_epoch=actual_sent_ntp_epoch,
-                        actual_sent_ntp_time=format_epoch_iso(actual_sent_ntp_epoch),
-                        timing_error_ms=timing_error_ms,
-                        rtt_ms=rtt_ms,
-                        estimated_arrival_ntp_epoch=est_arrival_epoch,
-                        estimated_arrival_ntp_time=format_epoch_iso(est_arrival_epoch),
-                        gap_from_prev_ms=gap_from_prev_ms,
-                        status_code=status_code,
-                        response_body=body_text,
-                        ntp_offset_ms=ntp_offset_ms,
-                        warmup_status=warmup_result.status_code if warmup_result else None,
-                        warmup_rtt_ms=warmup_result.rtt_ms if warmup_result else None,
-                        backend=backend_name,
-                        connection_id=conn_id,
-                        connection_reused=conn_reused,
-                        dns_ms=dns_ms,
-                        connect_ms=connect_ms,
-                        tls_ms=tls_ms,
-                        pretransfer_ms=pretransfer_ms,
-                        ttfb_ms=ttfb_ms,
-                        num_connects=num_connects,
-                        http_version=http_version,
-                        network_rtt_ms=net_rtt_ms,
-                        server_processing_ms=server_proc_ms,
+                    scheduled_ntp_epoch = anchor_ntp_epoch + (scheduled_perf - anchor_perf)
+                    actual_sent_ntp_epoch = anchor_ntp_epoch + (sent_perf - anchor_perf)
+                    timing_error_ms = (sent_perf - scheduled_perf) * 1000.0
+                    rtt_ms = (recv_perf - sent_perf) * 1000.0
+                    net_rtt_ms = (
+                        min(baseline_net_rtt_ms, rtt_ms)
+                        if (baseline_net_rtt_ms is not None and baseline_net_rtt_ms > 0.0)
+                        else rtt_ms
                     )
-                )
-                prev_sent_perf = sent_perf
+                    est_arrival_epoch = actual_sent_ntp_epoch + (net_rtt_ms / 2000.0)
+                    server_proc_ms = max(0.0, (ttfb_ms if ttfb_ms is not None else rtt_ms) - net_rtt_ms)
+                    gap_from_prev_ms = (
+                        (sent_perf - prev_sent_perf) * 1000.0 if prev_sent_perf is not None else None
+                    )
 
-                if stop_on_success and is_order_accepted(status_code, body_text, config):
-                    stopped_early_after_index = idx + 1
-                    break
+                    records.append(
+                        BurstRecord(
+                            request_index=idx + 1,
+                            scheduled_ntp_epoch=scheduled_ntp_epoch,
+                            scheduled_ntp_time=format_epoch_iso(scheduled_ntp_epoch),
+                            actual_sent_ntp_epoch=actual_sent_ntp_epoch,
+                            actual_sent_ntp_time=format_epoch_iso(actual_sent_ntp_epoch),
+                            timing_error_ms=timing_error_ms,
+                            rtt_ms=rtt_ms,
+                            estimated_arrival_ntp_epoch=est_arrival_epoch,
+                            estimated_arrival_ntp_time=format_epoch_iso(est_arrival_epoch),
+                            gap_from_prev_ms=gap_from_prev_ms,
+                            status_code=status_code,
+                            response_body=body_text,
+                            ntp_offset_ms=ntp_offset_ms,
+                            warmup_status=warmup_result.status_code if warmup_result else None,
+                            warmup_rtt_ms=warmup_result.rtt_ms if warmup_result else None,
+                            backend=backend_name,
+                            connection_id=conn_id,
+                            connection_reused=conn_reused,
+                            dns_ms=dns_ms,
+                            connect_ms=connect_ms,
+                            tls_ms=tls_ms,
+                            pretransfer_ms=pretransfer_ms,
+                            ttfb_ms=ttfb_ms,
+                            num_connects=num_connects,
+                            http_version=http_version,
+                            network_rtt_ms=net_rtt_ms,
+                            server_processing_ms=server_proc_ms,
+                        )
+                    )
+                    prev_sent_perf = sent_perf
+
+                    if stop_on_success and is_order_accepted(status_code, body_text, config):
+                        stopped_early_after_index = idx + 1
+                        break
 
     resolved_log_path = log_path or _resolve_log_path(str(log_cfg.get("log_dir", "logs")))
     _write_jsonl_log(records, resolved_log_path)

@@ -8,6 +8,7 @@ subprocess (execution_worker.py) to preserve sub-2ms timing precision.
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import json
 import os
@@ -48,6 +49,94 @@ WORKER_SCRIPT = PROJECT_ROOT / "execution_worker.py"
 MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MB safety cap
 
 SENSITIVE_HEADER_TOKENS = ("auth", "cookie", "token", "secret", "key", "session")
+
+_CONFIG_CACHE_LOCK = threading.Lock()
+_CONFIG_CACHE_KEY: tuple[Path, int, int] | None = None
+_CONFIG_CACHE_VAL: dict[str, Any] | None = None
+
+
+def _load_config_cached(path: Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
+    """Caches parsed config.json keyed by (path, mtime_ns, size) to avoid disk I/O on UI polling."""
+    global _CONFIG_CACHE_KEY, _CONFIG_CACHE_VAL
+    try:
+        st = path.stat()
+        key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return load_config(path)
+
+    with _CONFIG_CACHE_LOCK:
+        if _CONFIG_CACHE_KEY == key and _CONFIG_CACHE_VAL is not None:
+            return _CONFIG_CACHE_VAL
+
+    loaded = load_config(path)
+    try:
+        st2 = path.stat()
+        key2 = (path, st2.st_mtime_ns, st2.st_size)
+    except OSError:
+        return loaded
+
+    with _CONFIG_CACHE_LOCK:
+        _CONFIG_CACHE_KEY = key2
+        _CONFIG_CACHE_VAL = loaded
+    return loaded
+
+
+def _inspect_jwt_expiry(
+    config: dict[str, Any],
+    *,
+    now_epoch: float | None = None,
+    ntp_offset_sec: float = 0.0,
+) -> dict[str, Any] | None:
+    """Safely inspects JWT Authorization exp claim without exposing token contents."""
+    headers = (config.get("request") or {}).get("headers") or {}
+    auth_val = None
+    for k, v in headers.items():
+        if str(k).lower() == "authorization":
+            auth_val = str(v or "").strip()
+            break
+    if not auth_val:
+        return None
+    if auth_val.lower().startswith("bearer "):
+        token = auth_val[7:].strip()
+    else:
+        token = auth_val
+    parts = token.split(".")
+    if len(parts) != 3 or not parts[1]:
+        return None
+
+    try:
+        padded = parts[1] + ("=" * ((4 - len(parts[1]) % 4) % 4))
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if not isinstance(payload, dict) or "exp" not in payload:
+            return None
+        exp_epoch = float(payload["exp"])
+    except Exception:
+        return None
+
+    cur_ntp = (now_epoch if now_epoch is not None else time.time()) + ntp_offset_sec
+    expires_in_sec = exp_epoch - cur_ntp
+    is_expired = expires_in_sec <= 0.0
+
+    expires_before_target = False
+    target_str = str((config.get("timing") or {}).get("target_time") or "").strip()
+    if target_str:
+        try:
+            target_epoch = parse_target_time(
+                target_str,
+                ntp_offset=ntp_offset_sec,
+                reference_epoch=cur_ntp,
+            )
+            expires_before_target = exp_epoch <= target_epoch
+        except Exception:
+            pass
+
+    return {
+        "exp_epoch": exp_epoch,
+        "exp_iso": datetime.fromtimestamp(exp_epoch).strftime("%Y-%m-%d %H:%M:%S"),
+        "expires_in_sec": round(expires_in_sec, 1),
+        "is_expired": is_expired,
+        "expires_before_target": expires_before_target,
+    }
 
 
 def _mask_header_value(name: str, value: str) -> tuple[str, bool]:
@@ -319,6 +408,9 @@ class ExecutionManager:
                         "method": payload.get("warmup_method"),
                         "status_code": payload.get("warmup_status"),
                         "rtt_ms": payload.get("warmup_rtt_ms"),
+                        "warm_keepalive_rtt_ms": payload.get("warm_keepalive_rtt_ms"),
+                        "heartbeats_count": payload.get("heartbeats_count"),
+                        "connection_closed_warning": payload.get("connection_closed_warning"),
                         "error": payload.get("warmup_error"),
                     }
                     if payload.get("warmup_error"):
@@ -326,15 +418,28 @@ class ExecutionManager:
                             f"پیش‌گرمایش با خطا مواجه شد (ادامه می‌دهیم): {payload.get('warmup_error')}"
                         )
                     else:
+                        extra = ""
+                        if payload.get("warm_keepalive_rtt_ms") is not None:
+                            extra = f" | ضربان گرم: {payload.get('warm_keepalive_rtt_ms')} ms"
                         self._append_event_locked(
-                            f"اتصال گرم شد: HTTP {payload.get('warmup_status')} در {payload.get('warmup_rtt_ms')} ms"
+                            f"اتصال گرم شد: HTTP {payload.get('warmup_status')} در {payload.get('warmup_rtt_ms')} ms{extra}"
                         )
+                        if payload.get("connection_closed_warning"):
+                            self._append_event_locked(
+                                "هشدار: سرور در پیش‌گرمایش پاسخ 404 یا Connection: close داد؛ بهتر است Warmup URL معتبر تنظیم شود."
+                            )
                 elif stage == "armed":
                     self._append_event_locked(
                         f"آماده‌باش نهایی ({payload.get('burst_count')} درخواست) تا ساعت {payload.get('target_time')}..."
                     )
                 elif stage == "completed":
-                    self._append_event_locked("ارسال سفارش‌ها کامل شد و لاگ ذخیره گردید.")
+                    stopped_idx = payload.get("stopped_early_after_index")
+                    if stopped_idx is not None:
+                        self._append_event_locked(
+                            f"سفارش در درخواست #{stopped_idx} تایید شد و درخواست‌های بعدی متوقف گردید."
+                        )
+                    else:
+                        self._append_event_locked("ارسال سفارش‌ها کامل شد و لاگ ذخیره گردید.")
 
             elif evt_type == "result":
                 self._state["report"] = payload.get("report")
@@ -404,12 +509,15 @@ def _run_network_benchmark(probe_url_override: str | None = None) -> dict[str, A
     ntp = sync_ntp_offset(
         servers=timing_cfg.get("ntp_servers", []),
         timeout_sec=float(timing_cfg.get("ntp_timeout_sec", 2.0)),
+        samples_per_server=max(1, int(timing_cfg.get("ntp_samples_per_server", 5))),
     )
     ntp_dict = {
         "median_offset_sec": ntp.median_offset_sec,
         "median_offset_ms": round(ntp.median_offset_ms, 3),
         "successful_count": ntp.successful_count,
         "total_count": len(ntp.samples),
+        "best_delay_ms": round(ntp.best_delay_ms, 2) if ntp.best_delay_ms is not None else None,
+        "outliers_filtered": ntp.outliers_filtered,
         "synced_at_epoch": ntp.synced_at_epoch,
         "synced_at_hms": format_epoch_hms(ntp.synced_at_epoch),
         "samples": [
@@ -419,6 +527,7 @@ def _run_network_benchmark(probe_url_override: str | None = None) -> dict[str, A
                 "offset_ms": round(s.offset_sec * 1000.0, 3) if s.offset_sec is not None else None,
                 "delay_ms": round(s.delay_sec * 1000.0, 2) if s.delay_sec is not None else None,
                 "stratum": s.stratum,
+                "rejected_outlier": s.rejected_outlier,
                 "error": s.error,
             }
             for s in ntp.samples
@@ -527,6 +636,13 @@ def _update_config_from_ui(body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("حداکثر فاصله زمانی باید بزرگ‌تر یا مساوی حداقل فاصله باشد.")
         config["burst"]["min_gap_ms"] = min_gap
         config["burst"]["max_gap_ms"] = max_gap
+        if "dispatch_mode" in b:
+            dm = str(b["dispatch_mode"]).strip().lower()
+            if dm not in ("paced", "sequential"):
+                raise ValueError("حالت ارسال باید paced یا sequential باشد.")
+            config["burst"]["dispatch_mode"] = dm
+        if "stop_on_success" in b:
+            config["burst"]["stop_on_success"] = bool(b["stop_on_success"])
 
     if "client" in body and isinstance(body["client"], dict):
         c = body["client"]
@@ -540,6 +656,8 @@ def _update_config_from_ui(body: dict[str, Any]) -> dict[str, Any]:
             if timeout <= 0 or timeout > 60:
                 raise ValueError("timeout_sec باید بین 0.1 تا 60 ثانیه باشد.")
             config["client"]["timeout_sec"] = timeout
+        if "force_ipv4" in c:
+            config["client"]["force_ipv4"] = bool(c["force_ipv4"])
 
     if "calibration" in body and isinstance(body["calibration"], dict):
         cal = body["calibration"]
@@ -639,7 +757,7 @@ class OMSRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/state":
-                config = load_config(DEFAULT_CONFIG_PATH)
+                config = _load_config_cached(DEFAULT_CONFIG_PATH)
                 ntp_cache = MANAGER.get_ntp_cache()
                 offset_sec = float(ntp_cache["median_offset_sec"]) if ntp_cache else 0.0
                 now_epoch = time.time()
@@ -652,6 +770,9 @@ class OMSRequestHandler(BaseHTTPRequestHandler):
                         "server_time_epoch": now_epoch,
                         "ntp_offset_sec": offset_sec,
                         "ntp_cache": ntp_cache,
+                        "jwt_status": _inspect_jwt_expiry(
+                            config, now_epoch=now_epoch, ntp_offset_sec=offset_sec
+                        ),
                         "job": MANAGER.get_job_snapshot(),
                     },
                 )
