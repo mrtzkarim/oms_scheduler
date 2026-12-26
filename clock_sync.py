@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import ctypes
 import math
+import socket
 import statistics
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -17,6 +19,7 @@ DEFAULT_NTP_SERVERS: tuple[str, ...] = (
     "pool.ntp.org",
     "time.google.com",
     "time.cloudflare.com",
+    "ir.pool.ntp.org",
 )
 
 
@@ -28,6 +31,10 @@ class NTPServerSample:
     delay_sec: float | None = None
     stratum: int | None = None
     error: str | None = None
+    samples_taken: int = 1
+    rejected_outlier: bool = False
+    synced_perf: float | None = None
+    synced_wall: float | None = None
 
 
 @dataclass(slots=True)
@@ -36,10 +43,40 @@ class NTPSyncResult:
     samples: list[NTPServerSample] = field(default_factory=list)
     successful_count: int = 0
     synced_at_epoch: float = 0.0
+    synced_perf: float = 0.0
+    synced_ntp_epoch: float = 0.0
+    best_delay_ms: float | None = None
+    outliers_filtered: int = 0
 
     @property
     def median_offset_ms(self) -> float:
         return self.median_offset_sec * 1000.0
+
+    def ntp_now(self) -> float:
+        if self.synced_perf > 0.0 and self.synced_ntp_epoch > 0.0:
+            return self.synced_ntp_epoch + (time.perf_counter() - self.synced_perf)
+        return time.time() + self.median_offset_sec
+
+    def anchor(self) -> tuple[float, float]:
+        """Returns (anchor_ntp_epoch, anchor_perf) locked to monotonic perf_counter."""
+        now_perf = time.perf_counter()
+        if self.synced_perf > 0.0 and self.synced_ntp_epoch > 0.0:
+            return self.synced_ntp_epoch + (now_perf - self.synced_perf), now_perf
+        return time.time() + self.median_offset_sec, now_perf
+
+
+@dataclass(slots=True)
+class HTTPServerClockResult:
+    url: str
+    success: bool
+    server_offset_sec: float | None = None
+    estimated_error_ms: float | None = None
+    probes_sent: int = 0
+    error: str | None = None
+
+    @property
+    def server_offset_ms(self) -> float | None:
+        return self.server_offset_sec * 1000.0 if self.server_offset_sec is not None else None
 
 
 @dataclass(slots=True)
@@ -80,35 +117,109 @@ class HighResolutionTimer:
                 self._active = False
 
 
-def _query_single_ntp(server: str, timeout_sec: float) -> NTPServerSample:
+class PreventSystemSleep:
+    """Prevents Windows from entering idle sleep while waiting for a scheduled run."""
+
+    ES_CONTINUOUS = 0x80000000
+    ES_SYSTEM_REQUIRED = 0x00000001
+
+    def __init__(self) -> None:
+        self._active = False
+        self._kernel32: Any = None
+
+    def __enter__(self) -> PreventSystemSleep:
+        if sys.platform == "win32":
+            try:
+                self._kernel32 = ctypes.windll.kernel32
+                res = self._kernel32.SetThreadExecutionState(
+                    self.ES_CONTINUOUS | self.ES_SYSTEM_REQUIRED
+                )
+                self._active = res != 0
+            except OSError:
+                self._active = False
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        if self._active and self._kernel32 is not None:
+            try:
+                self._kernel32.SetThreadExecutionState(self.ES_CONTINUOUS)
+            finally:
+                self._active = False
+
+
+def _query_single_ntp(
+    server: str,
+    timeout_sec: float,
+    samples: int = 5,
+    sample_gap_sec: float = 0.05,
+) -> NTPServerSample:
     client = ntplib.NTPClient()
-    try:
-        response = client.request(server, version=3, timeout=timeout_sec)
-        return NTPServerSample(
-            server=server,
-            success=True,
-            offset_sec=float(response.offset),
-            delay_sec=float(response.delay),
-            stratum=int(response.stratum),
-        )
-    except Exception as exc:
-        return NTPServerSample(
-            server=server,
-            success=False,
-            error=str(exc),
-        )
+    attempts = max(1, int(samples))
+    best: NTPServerSample | None = None
+    last_error: str | None = None
+    consecutive_failures = 0
+
+    for i in range(attempts):
+        try:
+            response = client.request(server, version=3, timeout=timeout_sec)
+            perf_now = time.perf_counter()
+            wall_now = time.time()
+            delay = float(response.delay)
+            candidate = NTPServerSample(
+                server=server,
+                success=True,
+                offset_sec=float(response.offset),
+                delay_sec=delay,
+                stratum=int(response.stratum),
+                samples_taken=i + 1,
+                synced_perf=perf_now,
+                synced_wall=wall_now,
+            )
+            consecutive_failures = 0
+            if best is None or (best.delay_sec is not None and delay < best.delay_sec):
+                best = candidate
+        except socket.gaierror as exc:
+            last_error = str(exc)
+            break
+        except Exception as exc:
+            last_error = str(exc)
+            consecutive_failures += 1
+            if best is None and consecutive_failures >= 2:
+                break
+
+        if i + 1 < attempts and sample_gap_sec > 0.0:
+            time.sleep(sample_gap_sec)
+
+    if best is not None:
+        best.samples_taken = attempts
+        return best
+
+    return NTPServerSample(
+        server=server,
+        success=False,
+        error=last_error or "NTP query failed",
+        samples_taken=attempts,
+    )
 
 
 def sync_ntp_offset(
     servers: list[str] | tuple[str, ...] = DEFAULT_NTP_SERVERS,
     timeout_sec: float = 2.0,
+    *,
+    samples_per_server: int = 5,
 ) -> NTPSyncResult:
     server_list = list(servers) if servers else list(DEFAULT_NTP_SERVERS)
     samples: list[NTPServerSample] = []
 
     with ThreadPoolExecutor(max_workers=len(server_list)) as pool:
         future_map = {
-            pool.submit(_query_single_ntp, srv, timeout_sec): srv for srv in server_list
+            pool.submit(
+                _query_single_ntp,
+                srv,
+                timeout_sec,
+                samples_per_server,
+            ): srv
+            for srv in server_list
         }
         for future in as_completed(future_map):
             samples.append(future.result())
@@ -116,15 +227,151 @@ def sync_ntp_offset(
     order_index = {srv: i for i, srv in enumerate(server_list)}
     samples.sort(key=lambda s: order_index.get(s.server, 999))
 
-    valid_offsets = [s.offset_sec for s in samples if s.success and s.offset_sec is not None]
-    median_offset = float(statistics.median(valid_offsets)) if valid_offsets else 0.0
+    valid_samples = [
+        s
+        for s in samples
+        if s.success and s.offset_sec is not None and s.delay_sec is not None
+    ]
+
+    outliers_filtered = 0
+    best_delay_ms: float | None = None
+    inliers: list[NTPServerSample] = []
+
+    if valid_samples:
+        d_min = min(float(s.delay_sec) for s in valid_samples if s.delay_sec is not None)
+        best_delay_ms = d_min * 1000.0
+        delay_limit = max(d_min * 2.5, d_min + 0.15)
+
+        for s in valid_samples:
+            if s.delay_sec is not None and s.delay_sec <= delay_limit:
+                inliers.append(s)
+            else:
+                s.rejected_outlier = True
+                outliers_filtered += 1
+
+        if not inliers:
+            best_single = min(
+                valid_samples,
+                key=lambda s: s.delay_sec if s.delay_sec is not None else float("inf"),
+            )
+            best_single.rejected_outlier = False
+            inliers = [best_single]
+            outliers_filtered = max(0, len(valid_samples) - 1)
+
+        # Secondary offset-consistency check when >= 3 inliers remain
+        if len(inliers) >= 3:
+            prelim_med = float(
+                statistics.median(s.offset_sec for s in inliers if s.offset_sec is not None)
+            )
+            tight = [
+                s
+                for s in inliers
+                if s.offset_sec is not None and abs(s.offset_sec - prelim_med) <= 0.100
+            ]
+            if len(tight) >= 2 and len(tight) < len(inliers):
+                tight_ids = {id(s) for s in tight}
+                for s in inliers:
+                    if id(s) not in tight_ids:
+                        s.rejected_outlier = True
+                        outliers_filtered += 1
+                inliers = tight
+
+    now_perf = time.perf_counter()
+    now_wall = time.time()
+
+    if inliers:
+        valid_offsets = [float(s.offset_sec) for s in inliers if s.offset_sec is not None]
+        median_offset = float(statistics.median(valid_offsets))
+        projected_epochs = [
+            (float(s.synced_wall) + float(s.offset_sec)) + (now_perf - float(s.synced_perf))
+            for s in inliers
+            if s.synced_wall is not None and s.synced_perf is not None and s.offset_sec is not None
+        ]
+        synced_ntp_epoch = (
+            float(statistics.median(projected_epochs))
+            if projected_epochs
+            else (now_wall + median_offset)
+        )
+    else:
+        median_offset = 0.0
+        synced_ntp_epoch = now_wall
 
     return NTPSyncResult(
         median_offset_sec=median_offset,
         samples=samples,
-        successful_count=len(valid_offsets),
-        synced_at_epoch=time.time(),
+        successful_count=len(valid_samples),
+        synced_at_epoch=now_wall,
+        synced_perf=now_perf,
+        synced_ntp_epoch=synced_ntp_epoch,
+        best_delay_ms=best_delay_ms,
+        outliers_filtered=outliers_filtered,
     )
+
+
+def probe_http_server_clock(
+    session: Any,
+    url: str,
+    *,
+    method: str = "HEAD",
+    headers: dict[str, str] | None = None,
+    timeout_sec: float = 5.0,
+    max_probes: int = 25,
+    probe_interval_sec: float = 0.045,
+) -> HTTPServerClockResult:
+    """Estimates target HTTP server clock offset by detecting a 1-second Date header rollover."""
+    req_headers = dict(headers or {})
+    prev_sec: int | None = None
+    prev_mid_local: float | None = None
+    probes_sent = 0
+
+    try:
+        for _ in range(max(2, max_probes)):
+            t0 = time.time()
+            resp = session.request(method, url, headers=req_headers, timeout=timeout_sec)
+            t1 = time.time()
+            probes_sent += 1
+
+            date_hdr = resp.headers.get("date") or resp.headers.get("Date")
+            if not date_hdr:
+                return HTTPServerClockResult(
+                    url=url,
+                    success=False,
+                    probes_sent=probes_sent,
+                    error="Server response did not include a Date header.",
+                )
+
+            server_sec = int(parsedate_to_datetime(str(date_hdr)).timestamp())
+            mid_local = (t0 + t1) / 2.0
+
+            if prev_sec is not None and server_sec > prev_sec and prev_mid_local is not None:
+                edge_local = (prev_mid_local + mid_local) / 2.0
+                edge_uncertainty_ms = ((mid_local - prev_mid_local) / 2.0) * 1000.0
+                offset_sec = float(server_sec) - edge_local
+                return HTTPServerClockResult(
+                    url=url,
+                    success=True,
+                    server_offset_sec=offset_sec,
+                    estimated_error_ms=edge_uncertainty_ms,
+                    probes_sent=probes_sent,
+                )
+
+            prev_sec = server_sec
+            prev_mid_local = mid_local
+            time.sleep(probe_interval_sec)
+
+        return HTTPServerClockResult(
+            url=url,
+            success=False,
+            probes_sent=probes_sent,
+            error="Did not observe a Date header rollover within probe budget.",
+        )
+    except Exception as exc:
+        return HTTPServerClockResult(
+            url=url,
+            success=False,
+            probes_sent=probes_sent,
+            error=str(exc),
+        )
 
 
 def precise_wait_perf(deadline: float, spin_window_ms: float = 120.0) -> float:

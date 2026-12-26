@@ -34,6 +34,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "warmup": {
         "warmup_url": "https://api.example-broker.local/v1/user/balance",
         "warmup_lead_sec": 15.0,
+        "keepalive_interval_sec": 5.0,
+        "final_heartbeat_lead_sec": 1.5,
     },
     "timing": {
         "target_time": "08:44:59.950",
@@ -41,8 +43,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "pool.ntp.org",
             "time.google.com",
             "time.cloudflare.com",
+            "ir.pool.ntp.org",
         ],
         "ntp_timeout_sec": 2.0,
+        "ntp_samples_per_server": 5,
         "spin_window_ms": 120.0,
         "rtt_probe_count": 5,
     },
@@ -57,6 +61,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "timeout_sec": 10.0,
         "verify_tls": True,
         "trust_env": False,
+        "force_ipv4": True,
+        "tcp_nodelay": True,
+        "preconfigure_handle": True,
     },
     "calibration": {
         "too_early_keywords": [

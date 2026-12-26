@@ -18,16 +18,20 @@
   },
   "warmup": {
     "warmup_url": "https://api.example-broker.local/v1/user/balance",
-    "warmup_lead_sec": 15.0
+    "warmup_lead_sec": 15.0,
+    "keepalive_interval_sec": 5.0,
+    "final_heartbeat_lead_sec": 1.5
   },
   "timing": {
     "target_time": "08:44:59.950",
     "ntp_servers": [
       "pool.ntp.org",
       "time.google.com",
-      "time.cloudflare.com"
+      "time.cloudflare.com",
+      "ir.pool.ntp.org"
     ],
     "ntp_timeout_sec": 2.0,
+    "ntp_samples_per_server": 5,
     "spin_window_ms": 120.0,
     "rtt_probe_count": 5
   },
@@ -41,7 +45,10 @@
     "impersonate": "chrome",
     "timeout_sec": 10.0,
     "verify_tls": true,
-    "trust_env": false
+    "trust_env": false,
+    "force_ipv4": true,
+    "tcp_nodelay": true,
+    "preconfigure_handle": true
   },
   "calibration": {
     "too_early_keywords": [
