@@ -36,10 +36,24 @@ from clock_sync import (
     derive_base_url,
     format_epoch_hms,
     parse_target_time,
+    probe_http_server_clock,
     sync_ntp_offset,
 )
-from config_manager import DEFAULT_CONFIG_PATH, PROJECT_ROOT, load_config, save_config
-from curl_parser import import_curl_to_config, set_warmup_url
+from config_manager import (
+    BROKER_PRESETS,
+    DEFAULT_CONFIG_PATH,
+    PROJECT_ROOT,
+    build_account_execution_config,
+    detect_broker_from_url,
+    generate_account_id,
+    get_selected_accounts,
+    is_placeholder_request,
+    load_config,
+    normalize_account,
+    save_config,
+    sync_legacy_request_from_accounts,
+)
+from curl_parser import import_curl_to_config, parse_curl, set_warmup_url
 from execution_worker import serialize_calibration
 from scheduler import PersistentHTTPClient
 
@@ -81,14 +95,15 @@ def _load_config_cached(path: Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
     return loaded
 
 
-def _inspect_jwt_expiry(
-    config: dict[str, Any],
+def _inspect_jwt_expiry_headers(
+    headers: dict[str, Any] | None,
+    target_str: str = "",
     *,
     now_epoch: float | None = None,
     ntp_offset_sec: float = 0.0,
 ) -> dict[str, Any] | None:
     """Safely inspects JWT Authorization exp claim without exposing token contents."""
-    headers = (config.get("request") or {}).get("headers") or {}
+    headers = headers or {}
     auth_val = None
     for k, v in headers.items():
         if str(k).lower() == "authorization":
@@ -118,7 +133,7 @@ def _inspect_jwt_expiry(
     is_expired = expires_in_sec <= 0.0
 
     expires_before_target = False
-    target_str = str((config.get("timing") or {}).get("target_time") or "").strip()
+    target_str = str(target_str or "").strip()
     if target_str:
         try:
             target_epoch = parse_target_time(
@@ -137,6 +152,22 @@ def _inspect_jwt_expiry(
         "is_expired": is_expired,
         "expires_before_target": expires_before_target,
     }
+
+
+def _inspect_jwt_expiry(
+    config: dict[str, Any],
+    *,
+    now_epoch: float | None = None,
+    ntp_offset_sec: float = 0.0,
+) -> dict[str, Any] | None:
+    headers = (config.get("request") or {}).get("headers") or {}
+    target_str = str((config.get("timing") or {}).get("target_time") or "").strip()
+    return _inspect_jwt_expiry_headers(
+        headers,
+        target_str=target_str,
+        now_epoch=now_epoch,
+        ntp_offset_sec=ntp_offset_sec,
+    )
 
 
 def _mask_header_value(name: str, value: str) -> tuple[str, bool]:
@@ -164,8 +195,7 @@ def _is_placeholder_config(config: dict[str, Any]) -> bool:
     return False
 
 
-def _sanitize_config_for_ui(config: dict[str, Any]) -> dict[str, Any]:
-    req = config.get("request", {})
+def _sanitize_request_for_ui(req: dict[str, Any]) -> dict[str, Any]:
     raw_headers = dict(req.get("headers", {}) or {})
     masked_headers: list[dict[str, Any]] = []
     has_auth = False
@@ -187,15 +217,55 @@ def _sanitize_config_for_ui(config: dict[str, Any]) -> dict[str, Any]:
         )
 
     return {
-        "request": {
-            "order_url": str(req.get("order_url", "")),
-            "method": str(req.get("method", "POST")),
-            "payload": copy.deepcopy(req.get("payload")),
-            "headers_count": len(raw_headers),
-            "has_authorization": has_auth,
-            "has_cookie": has_cookie,
-            "masked_headers": masked_headers,
-        },
+        "order_url": str(req.get("order_url", "")),
+        "method": str(req.get("method", "POST")),
+        "payload": copy.deepcopy(req.get("payload")),
+        "headers_count": len(raw_headers),
+        "has_authorization": has_auth,
+        "has_cookie": has_cookie,
+        "masked_headers": masked_headers,
+    }
+
+
+def _sanitize_accounts_for_ui(
+    config: dict[str, Any],
+    *,
+    now_epoch: float | None = None,
+    ntp_offset_sec: float = 0.0,
+) -> list[dict[str, Any]]:
+    target_str = str((config.get("timing") or {}).get("target_time") or "").strip()
+    out: list[dict[str, Any]] = []
+    for acc in config.get("accounts") or []:
+        req = acc.get("request") or {}
+        preset = BROKER_PRESETS.get(str(acc.get("broker", "other")), BROKER_PRESETS["other"])
+        out.append(
+            {
+                "id": acc["id"],
+                "name": acc["name"],
+                "broker": acc["broker"],
+                "broker_label": acc.get("broker_label") or preset["label"],
+                "broker_color": preset["color"],
+                "enabled": bool(acc.get("enabled", True)),
+                "is_placeholder": is_placeholder_request(req),
+                "jwt_status": _inspect_jwt_expiry_headers(
+                    req.get("headers"),
+                    target_str=target_str,
+                    now_epoch=now_epoch,
+                    ntp_offset_sec=ntp_offset_sec,
+                ),
+                "request": _sanitize_request_for_ui(req),
+                "warmup": copy.deepcopy(acc.get("warmup") or {}),
+                "timing": copy.deepcopy(acc.get("timing") or {}),
+                "burst": copy.deepcopy(acc.get("burst") or {}),
+            }
+        )
+    return out
+
+
+def _sanitize_config_for_ui(config: dict[str, Any]) -> dict[str, Any]:
+    req = config.get("request", {})
+    return {
+        "request": _sanitize_request_for_ui(req),
         "warmup": copy.deepcopy(config.get("warmup", {})),
         "timing": copy.deepcopy(config.get("timing", {})),
         "burst": copy.deepcopy(config.get("burst", {})),
@@ -230,9 +300,13 @@ class ExecutionManager:
             "ntp_offset_ms": None,
             "backend": None,
             "burst_count": None,
+            "accounts_count": 1,
+            "account_states": {},
+            "http_date_hosts": {},
             "events": [],
             "report": None,
             "calibration": None,
+            "account_results": [],
             "error": None,
         }
 
@@ -258,6 +332,7 @@ class ExecutionManager:
         *,
         open_in_sec: float = 5.0,
         rate_limit_ms: float = 350.0,
+        account_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         prev_proc_to_reap: subprocess.Popen[str] | None = None
         with self._lock:
@@ -288,6 +363,8 @@ class ExecutionManager:
                 "--config",
                 str(DEFAULT_CONFIG_PATH),
             ]
+            if account_ids:
+                cmd.extend(["--account-ids", ",".join(account_ids)])
             if mode == "mock":
                 cmd.extend(
                     [
@@ -373,7 +450,39 @@ class ExecutionManager:
 
             if evt_type == "status":
                 stage = str(payload.get("stage", ""))
-                self._state["stage"] = stage
+                acc_id = payload.get("account_id")
+                acc_name = payload.get("account_name")
+                prefix = f"[{acc_name}] " if acc_name else ""
+
+                if acc_id:
+                    acc_st = self._state["account_states"].setdefault(
+                        str(acc_id),
+                        {
+                            "account_id": str(acc_id),
+                            "account_name": acc_name,
+                            "broker": payload.get("broker"),
+                            "broker_label": payload.get("broker_label"),
+                            "stage": stage,
+                        },
+                    )
+                    acc_st["stage"] = stage
+                    for ak in (
+                        "target_time",
+                        "target_epoch",
+                        "warmup_status",
+                        "warmup_rtt_ms",
+                        "http_date_shift_ms",
+                        "total_lead_shift_ms",
+                        "stopped_early_after_index",
+                        "error",
+                    ):
+                        if ak in payload and payload[ak] is not None:
+                            acc_st[ak] = payload[ak]
+
+                # Only advance global stage cleanly (avoid per-account warmup overwriting armed)
+                if not acc_id or stage in ("armed", "completed", "warmup_done", "syncing_http_date", "http_date_synced"):
+                    self._state["stage"] = stage
+
                 for key in (
                     "target_epoch",
                     "target_time",
@@ -383,9 +492,20 @@ class ExecutionManager:
                     "ntp_offset_ms",
                     "backend",
                     "burst_count",
+                    "accounts_count",
                 ):
                     if key in payload and payload[key] is not None:
-                        self._state[key] = payload[key]
+                        if key in ("target_epoch", "target_time") and acc_id and self._state.get("accounts_count", 1) > 1:
+                            # Keep earliest firing time for multi-account countdown
+                            if key == "target_epoch" and (
+                                self._state["target_epoch"] is None
+                                or payload[key] < self._state["target_epoch"]
+                            ):
+                                self._state["target_epoch"] = payload[key]
+                                if payload.get("target_time"):
+                                    self._state["target_time"] = payload["target_time"]
+                        else:
+                            self._state[key] = payload[key]
 
                 if stage == "mock_started":
                     self._append_event_locked(
@@ -393,12 +513,34 @@ class ExecutionManager:
                     )
                 elif stage == "syncing_ntp":
                     self._append_event_locked("در حال همگام‌سازی ساعت با سرورهای NTP...")
-                elif stage == "synced":
+                elif stage == "synced" and not acc_id:
                     offset = payload.get("ntp_offset_ms", 0.0)
+                    cnt = payload.get("accounts_count", 1)
                     self._append_event_locked(
-                        f"همگام‌سازی انجام شد (اختلاف NTP: {offset:+.2f} ms) | هدف: {payload.get('target_time')}"
+                        f"همگام‌سازی NTP انجام شد ({offset:+.2f} ms) | هدف: {payload.get('target_time')} ({cnt} اکانت)"
                     )
-                elif stage == "waiting_warmup":
+                elif stage == "syncing_http_date":
+                    self._append_event_locked(
+                        f"{prefix}در حال همگام‌سازی ساعت با هدر Date سرور کارگزاری..."
+                    )
+                elif stage == "http_date_synced":
+                    host = payload.get("host") or payload.get("url") or ""
+                    off = payload.get("http_date_offset_ms", 0.0)
+                    err = payload.get("http_date_error_ms", 0.0)
+                    if host:
+                        self._state["http_date_hosts"][host] = {
+                            "offset_ms": off,
+                            "error_ms": err,
+                            "probes_sent": payload.get("probes_sent"),
+                        }
+                    self._append_event_locked(
+                        f"{prefix}همگام‌سازی Date انجام شد ({host}): {off:+.1f} ms (±{err} ms)"
+                    )
+                elif stage == "http_date_sync_failed":
+                    self._append_event_locked(
+                        f"{prefix}هشدار همگام‌سازی Date: {payload.get('error') or 'ناموفق'}"
+                    )
+                elif stage == "waiting_warmup" and not acc_id:
                     self._append_event_locked(
                         f"در انتظار زمان پیش‌گرمایش اتصال ({payload.get('warmup_time')})..."
                     )
@@ -415,35 +557,52 @@ class ExecutionManager:
                     }
                     if payload.get("warmup_error"):
                         self._append_event_locked(
-                            f"پیش‌گرمایش با خطا مواجه شد (ادامه می‌دهیم): {payload.get('warmup_error')}"
+                            f"{prefix}پیش‌گرمایش با خطا مواجه شد: {payload.get('warmup_error')}"
                         )
                     else:
                         extra = ""
                         if payload.get("warm_keepalive_rtt_ms") is not None:
                             extra = f" | ضربان گرم: {payload.get('warm_keepalive_rtt_ms')} ms"
                         self._append_event_locked(
-                            f"اتصال گرم شد: HTTP {payload.get('warmup_status')} در {payload.get('warmup_rtt_ms')} ms{extra}"
+                            f"{prefix}اتصال گرم شد: HTTP {payload.get('warmup_status')} در {payload.get('warmup_rtt_ms')} ms{extra}"
                         )
-                        if payload.get("connection_closed_warning"):
-                            self._append_event_locked(
-                                "هشدار: سرور در پیش‌گرمایش پاسخ 404 یا Connection: close داد؛ بهتر است Warmup URL معتبر تنظیم شود."
-                            )
                 elif stage == "armed":
-                    self._append_event_locked(
-                        f"آماده‌باش نهایی ({payload.get('burst_count')} درخواست) تا ساعت {payload.get('target_time')}..."
-                    )
+                    total_shift = payload.get("total_lead_shift_ms")
+                    rtt_shift = payload.get("dynamic_rtt_shift_ms")
+                    queue_lead = payload.get("oms_queue_lead_ms")
+                    date_shift = payload.get("http_date_shift_ms")
+                    stagger = payload.get("stagger_offset_ms")
+                    if total_shift is not None:
+                        parts: list[str] = []
+                        if date_shift is not None:
+                            parts.append(f"Date: {-date_shift:+.1f} ms")
+                        if rtt_shift is not None:
+                            parts.append(f"پینگ/۲: -{rtt_shift} ms")
+                        if queue_lead is not None:
+                            parts.append(f"صف: -{queue_lead} ms")
+                        if stagger is not None:
+                            parts.append(f"پلکانی: +{stagger} ms")
+                        detail = f" ({' · '.join(parts)})" if parts else ""
+                        self._append_event_locked(
+                            f"{prefix}جبران: {-total_shift:+.1f} ms{detail} | ارسال: {payload.get('target_time')}"
+                        )
+                    else:
+                        self._append_event_locked(
+                            f"{prefix}آماده‌باش ({payload.get('burst_count')} درخواست) تا {payload.get('target_time')}..."
+                        )
                 elif stage == "completed":
                     stopped_idx = payload.get("stopped_early_after_index")
                     if stopped_idx is not None:
                         self._append_event_locked(
-                            f"سفارش در درخواست #{stopped_idx} تایید شد و درخواست‌های بعدی متوقف گردید."
+                            f"{prefix}سفارش در درخواست #{stopped_idx} تایید شد."
                         )
                     else:
-                        self._append_event_locked("ارسال سفارش‌ها کامل شد و لاگ ذخیره گردید.")
+                        self._append_event_locked(f"{prefix}ارسال سفارش‌ها کامل شد.")
 
             elif evt_type == "result":
                 self._state["report"] = payload.get("report")
                 self._state["calibration"] = payload.get("calibration")
+                self._state["account_results"] = payload.get("account_results") or []
                 self._state["state"] = "completed"
                 self._state["stage"] = "completed"
 
@@ -499,7 +658,11 @@ class ExecutionManager:
 MANAGER = ExecutionManager()
 
 
-def _run_network_benchmark(probe_url_override: str | None = None) -> dict[str, Any]:
+def _run_network_benchmark(
+    probe_url_override: str | None = None,
+    account_id: str | None = None,
+    include_http_date: bool = True,
+) -> dict[str, Any]:
     config = load_config(DEFAULT_CONFIG_PATH)
     timing_cfg = config["timing"]
     client_cfg = config["client"]
@@ -535,27 +698,98 @@ def _run_network_benchmark(probe_url_override: str | None = None) -> dict[str, A
     }
     MANAGER.set_ntp_cache(ntp_dict)
 
-    warmup_url = str(warmup_cfg.get("warmup_url", "")).strip()
-    order_url = str(req_cfg.get("order_url", "")).strip()
-    target_probe = (probe_url_override or "").strip() or warmup_url or derive_base_url(order_url)
-    method = "GET" if (probe_url_override or warmup_url) else "HEAD"
     probe_count = int(timing_cfg.get("rtt_probe_count", 5))
 
-    headers = {
-        k: v
-        for k, v in (req_cfg.get("headers") or {}).items()
-        if k.lower() not in ("content-type", "content-length")
-    }
+    # Determine targets: either a specific account, all unique hosts of enabled accounts, or legacy request
+    targets: list[dict[str, Any]] = []
+    seen_hosts: set[str] = set()
+    accounts = config.get("accounts") or []
 
-    rtt_dict: dict[str, Any] | None = None
-    rtt_error: str | None = None
-
-    if "example-broker.local" in target_probe.lower():
-        rtt_error = (
-            "آدرس کارگزاری هنوز مقدار نمونه (example-broker.local) است. "
-            "ابتدا دستور cURL واقعی خود را وارد کنید."
-        )
+    if account_id:
+        match = next((a for a in accounts if a.get("id") == account_id), None)
+        if match is None:
+            raise ValueError("اکانت مورد نظر پیدا نشد.")
+        candidates = [match]
+    elif accounts:
+        enabled = [a for a in accounts if a.get("enabled", True)]
+        candidates = enabled if enabled else [accounts[0]]
     else:
+        candidates = []
+
+    if probe_url_override and probe_url_override.strip():
+        pu = probe_url_override.strip()
+        targets.append(
+            {
+                "label": urlparse(pu).netloc or pu,
+                "broker": "custom",
+                "url": pu,
+                "method": "GET",
+                "headers": {},
+            }
+        )
+    elif candidates:
+        for acc in candidates:
+            o_url = str((acc.get("request") or {}).get("order_url", "")).strip()
+            host = urlparse(o_url).netloc.lower()
+            if not host or host in seen_hosts:
+                continue
+            seen_hosts.add(host)
+            w_url = str((acc.get("warmup") or {}).get("warmup_url", "")).strip()
+            if w_url and urlparse(w_url).netloc.lower() == host:
+                t_url, t_method = w_url, "GET"
+            else:
+                t_url, t_method = derive_base_url(o_url), "HEAD"
+            hdrs = {
+                k: v
+                for k, v in ((acc.get("request") or {}).get("headers") or {}).items()
+                if k.lower() not in ("content-type", "content-length")
+            }
+            targets.append(
+                {
+                    "label": acc.get("broker_label") or host,
+                    "broker": acc.get("broker", "other"),
+                    "host": host,
+                    "url": t_url,
+                    "method": t_method,
+                    "headers": hdrs,
+                }
+            )
+    else:
+        warmup_url = str(warmup_cfg.get("warmup_url", "")).strip()
+        order_url = str(req_cfg.get("order_url", "")).strip()
+        t_url = warmup_url or derive_base_url(order_url)
+        hdrs = {
+            k: v
+            for k, v in (req_cfg.get("headers") or {}).items()
+            if k.lower() not in ("content-type", "content-length")
+        }
+        targets.append(
+            {
+                "label": urlparse(t_url).netloc or t_url,
+                "broker": "other",
+                "host": urlparse(t_url).netloc.lower(),
+                "url": t_url,
+                "method": "GET" if warmup_url else "HEAD",
+                "headers": hdrs,
+            }
+        )
+
+    brokers_bench: list[dict[str, Any]] = []
+    for tgt in targets:
+        target_probe = tgt["url"]
+        entry: dict[str, Any] = {
+            "label": tgt["label"],
+            "broker": tgt["broker"],
+            "host": tgt.get("host") or urlparse(target_probe).netloc.lower(),
+            "url": target_probe,
+            "rtt": None,
+            "rtt_error": None,
+            "http_date": None,
+        }
+        if "example-broker.local" in target_probe.lower() or not target_probe.startswith(("http://", "https://")):
+            entry["rtt_error"] = "آدرس کارگزاری نمونه است. ابتدا cURL واقعی وارد کنید."
+            brokers_bench.append(entry)
+            continue
         try:
             with PersistentHTTPClient(
                 backend=str(client_cfg.get("backend", "curl_cffi")),
@@ -563,16 +797,17 @@ def _run_network_benchmark(probe_url_override: str | None = None) -> dict[str, A
                 timeout_sec=float(client_cfg.get("timeout_sec", 10.0)),
                 verify_tls=bool(client_cfg.get("verify_tls", True)),
                 trust_env=bool(client_cfg.get("trust_env", False)),
+                target_url=target_probe,
             ) as client:
                 rtt = benchmark_host_rtt(
                     client.raw_session,
                     target_probe,
-                    method=method,
-                    headers=headers,
+                    method=tgt["method"],
+                    headers=tgt["headers"],
                     count=probe_count,
                     timeout_sec=float(client_cfg.get("timeout_sec", 10.0)),
                 )
-                rtt_dict = {
+                entry["rtt"] = {
                     "backend": client.active_backend,
                     "url": rtt.url,
                     "method": rtt.method,
@@ -583,13 +818,42 @@ def _run_network_benchmark(probe_url_override: str | None = None) -> dict[str, A
                     "one_way_ms": round(rtt.avg_ms / 2.0, 2),
                     "status_codes": rtt.status_codes,
                 }
+                if include_http_date:
+                    hd = probe_http_server_clock(
+                        client.raw_session,
+                        target_probe,
+                        method=tgt["method"],
+                        headers=tgt["headers"],
+                        timeout_sec=min(float(client_cfg.get("timeout_sec", 10.0)), 4.0),
+                        ntp_sync=ntp,
+                    )
+                    entry["http_date"] = {
+                        "success": hd.success,
+                        "offset_ms": (
+                            round(hd.server_vs_ntp_offset_ms, 2)
+                            if hd.server_vs_ntp_offset_ms is not None
+                            else None
+                        ),
+                        "error_ms": (
+                            round(hd.estimated_error_ms, 1)
+                            if hd.estimated_error_ms is not None
+                            else None
+                        ),
+                        "probes_sent": hd.probes_sent,
+                        "method_used": hd.method_used,
+                        "error": hd.error,
+                    }
         except Exception as exc:
-            rtt_error = str(exc)
+            entry["rtt_error"] = str(exc)
+        brokers_bench.append(entry)
 
+    first = brokers_bench[0] if brokers_bench else None
     return {
         "ntp": ntp_dict,
-        "rtt": rtt_dict,
-        "rtt_error": rtt_error,
+        "rtt": first["rtt"] if first else None,
+        "rtt_error": first["rtt_error"] if first else None,
+        "http_date": first["http_date"] if first else None,
+        "brokers": brokers_bench,
     }
 
 
@@ -622,6 +886,25 @@ def _update_config_from_ui(body: dict[str, Any]) -> dict[str, Any]:
             if cnt < 1 or cnt > 20:
                 raise ValueError("تعداد تست پینگ باید بین 1 تا 20 باشد.")
             config["timing"]["rtt_probe_count"] = cnt
+        if "dynamic_rtt_compensation" in t:
+            config["timing"]["dynamic_rtt_compensation"] = bool(t["dynamic_rtt_compensation"])
+        if "max_rtt_shift_ms" in t:
+            cap = float(t["max_rtt_shift_ms"])
+            if cap < 0 or cap > 1000:
+                raise ValueError("سقف جبران پینگ باید بین 0 تا 1000 میلی‌ثانیه باشد.")
+            config["timing"]["max_rtt_shift_ms"] = cap
+        if "oms_queue_lead_ms" in t:
+            ql = float(t["oms_queue_lead_ms"])
+            if ql < 0 or ql > 5000:
+                raise ValueError("جبران صف کارگزاری (oms_queue_lead_ms) باید بین 0 تا 5000 میلی‌ثانیه باشد.")
+            config["timing"]["oms_queue_lead_ms"] = ql
+        if "http_date_sync" in t:
+            config["timing"]["http_date_sync"] = bool(t["http_date_sync"])
+        if "http_date_max_offset_ms" in t:
+            lim = float(t["http_date_max_offset_ms"])
+            if lim < 50 or lim > 10000:
+                raise ValueError("سقف مجاز اختلاف HTTP Date باید بین 50 تا 10000 میلی‌ثانیه باشد.")
+            config["timing"]["http_date_max_offset_ms"] = lim
 
     if "burst" in body and isinstance(body["burst"], dict):
         b = body["burst"]
@@ -682,6 +965,229 @@ def _update_config_from_ui(body: dict[str, Any]) -> dict[str, Any]:
         if "payload" in r:
             config["request"]["payload"] = r["payload"]
 
+    save_config(config, DEFAULT_CONFIG_PATH)
+    return config
+
+
+def _create_account_from_ui(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    config = load_config(DEFAULT_CONFIG_PATH)
+    raw_curl = str(body.get("raw_curl") or "").strip()
+    if not raw_curl:
+        raise ValueError("برای افزودن اکانت، ابتدا دستور Copy as cURL سفارش آن اکانت را وارد کنید.")
+
+    parsed = parse_curl(raw_curl)
+    detected_broker, detected_label = detect_broker_from_url(parsed.order_url)
+
+    req_broker = str(body.get("broker") or "auto").strip().lower()
+    broker = detected_broker if (not req_broker or req_broker == "auto") else req_broker
+    preset = BROKER_PRESETS.get(broker, BROKER_PRESETS["other"])
+
+    custom_broker_label = str(body.get("broker_label") or "").strip()
+    broker_label = (
+        custom_broker_label
+        or (detected_label if broker == "other" else str(preset["label"]))
+    )
+
+    existing_same = [a for a in (config.get("accounts") or []) if a.get("broker") == broker]
+    name = str(body.get("name") or "").strip() or f"{broker_label} - اکانت {len(existing_same) + 1}"
+
+    warmup_url = str(body.get("warmup_url") or "").strip()
+    if not warmup_url and preset.get("default_warmup_url"):
+        if (
+            urlparse(str(preset["default_warmup_url"])).netloc.lower()
+            == urlparse(parsed.order_url).netloc.lower()
+        ):
+            warmup_url = str(preset["default_warmup_url"])
+
+    timing_in = body.get("timing") if isinstance(body.get("timing"), dict) else {}
+    burst_in = body.get("burst") if isinstance(body.get("burst"), dict) else {}
+
+    oms_lead = timing_in.get("oms_queue_lead_ms")
+    if oms_lead in (None, ""):
+        oms_lead = float(preset["default_oms_queue_lead_ms"])
+    else:
+        oms_lead = float(oms_lead)
+
+    http_date_override = timing_in.get("http_date_sync")
+    if http_date_override in (None, "", "inherit"):
+        http_date_override = None
+
+    new_acc = normalize_account(
+        {
+            "id": generate_account_id(),
+            "name": name,
+            "broker": broker,
+            "broker_label": broker_label,
+            "enabled": bool(body.get("enabled", True)),
+            "request": {
+                "order_url": parsed.order_url,
+                "method": parsed.method,
+                "headers": parsed.headers,
+                "payload": body["payload"]
+                if "payload" in body and body["payload"] is not None
+                else (parsed.payload if parsed.payload is not None else {}),
+            },
+            "warmup": {"warmup_url": warmup_url},
+            "timing": {
+                "oms_queue_lead_ms": oms_lead,
+                "stagger_offset_ms": float(timing_in.get("stagger_offset_ms") or 0.0),
+                "http_date_sync": http_date_override,
+                "dynamic_rtt_compensation": timing_in.get("dynamic_rtt_compensation"),
+            },
+            "burst": {
+                "burst_count": burst_in.get("burst_count"),
+                "min_gap_ms": burst_in.get("min_gap_ms"),
+                "max_gap_ms": burst_in.get("max_gap_ms"),
+                "stop_on_success": burst_in.get("stop_on_success"),
+            },
+        },
+        index=len(config.get("accounts") or []) + 1,
+    )
+    config.setdefault("accounts", []).append(new_acc)
+    sync_legacy_request_from_accounts(config)
+    save_config(config, DEFAULT_CONFIG_PATH)
+    return new_acc, config
+
+
+def _update_account_from_ui(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    config = load_config(DEFAULT_CONFIG_PATH)
+    acc_id = str(body.get("id") or "").strip()
+    if not acc_id:
+        raise ValueError("شناسه اکانت (id) ارسال نشده است.")
+    accounts = config.get("accounts") or []
+    idx = next((i for i, a in enumerate(accounts) if a.get("id") == acc_id), None)
+    if idx is None:
+        raise ValueError("اکانت مورد نظر پیدا نشد.")
+
+    acc = copy.deepcopy(accounts[idx])
+
+    raw_curl = str(body.get("raw_curl") or "").strip()
+    if raw_curl:
+        parsed = parse_curl(raw_curl)
+        acc["request"]["order_url"] = parsed.order_url
+        acc["request"]["method"] = parsed.method
+        acc["request"]["headers"] = parsed.headers
+        if "payload" not in body or body["payload"] is None:
+            acc["request"]["payload"] = parsed.payload if parsed.payload is not None else {}
+        if body.get("broker") in (None, "", "auto"):
+            b_id, b_lbl = detect_broker_from_url(parsed.order_url)
+            acc["broker"] = b_id
+            if not body.get("broker_label"):
+                acc["broker_label"] = b_lbl
+
+    if "name" in body and str(body["name"] or "").strip():
+        acc["name"] = str(body["name"]).strip()
+    if "broker" in body and str(body["broker"] or "").strip() and str(body["broker"]).strip() != "auto":
+        b_id = str(body["broker"]).strip().lower()
+        acc["broker"] = b_id
+        preset = BROKER_PRESETS.get(b_id, BROKER_PRESETS["other"])
+        if not str(body.get("broker_label") or "").strip():
+            acc["broker_label"] = str(preset["label"])
+    if "broker_label" in body and str(body["broker_label"] or "").strip():
+        acc["broker_label"] = str(body["broker_label"]).strip()
+    if "enabled" in body:
+        acc["enabled"] = bool(body["enabled"])
+    if "payload" in body and body["payload"] is not None:
+        acc["request"]["payload"] = body["payload"]
+    if "warmup_url" in body:
+        acc.setdefault("warmup", {})["warmup_url"] = str(body["warmup_url"] or "").strip()
+
+    if "timing" in body and isinstance(body["timing"], dict):
+        t = body["timing"]
+        acc_t = acc.setdefault("timing", {})
+        if "oms_queue_lead_ms" in t:
+            val = t["oms_queue_lead_ms"]
+            if val in (None, ""):
+                acc_t["oms_queue_lead_ms"] = None
+            else:
+                ql = float(val)
+                if ql < 0 or ql > 5000:
+                    raise ValueError("جبران صف کارگزاری باید بین 0 تا 5000 میلی‌ثانیه باشد.")
+                acc_t["oms_queue_lead_ms"] = ql
+        if "stagger_offset_ms" in t:
+            st = float(t["stagger_offset_ms"] or 0.0)
+            if st < -2000 or st > 5000:
+                raise ValueError("تاخیر پلکانی (stagger) باید بین -2000 تا 5000 میلی‌ثانیه باشد.")
+            acc_t["stagger_offset_ms"] = st
+        if "http_date_sync" in t:
+            v = t["http_date_sync"]
+            acc_t["http_date_sync"] = None if v in (None, "", "inherit") else bool(v)
+        if "dynamic_rtt_compensation" in t:
+            v = t["dynamic_rtt_compensation"]
+            acc_t["dynamic_rtt_compensation"] = None if v in (None, "", "inherit") else bool(v)
+
+    if "burst" in body and isinstance(body["burst"], dict):
+        b = body["burst"]
+        acc_b = acc.setdefault("burst", {})
+        if "burst_count" in b:
+            v = b["burst_count"]
+            acc_b["burst_count"] = None if v in (None, "") else max(1, min(30, int(v)))
+        if "min_gap_ms" in b:
+            v = b["min_gap_ms"]
+            acc_b["min_gap_ms"] = None if v in (None, "") else max(0.0, float(v))
+        if "max_gap_ms" in b:
+            v = b["max_gap_ms"]
+            acc_b["max_gap_ms"] = None if v in (None, "") else max(0.0, float(v))
+        if "stop_on_success" in b:
+            v = b["stop_on_success"]
+            acc_b["stop_on_success"] = None if v in (None, "", "inherit") else bool(v)
+
+    norm = normalize_account(acc, index=idx + 1)
+    accounts[idx] = norm
+    sync_legacy_request_from_accounts(config)
+    save_config(config, DEFAULT_CONFIG_PATH)
+    return norm, config
+
+
+def _toggle_accounts_from_ui(body: dict[str, Any]) -> dict[str, Any]:
+    config = load_config(DEFAULT_CONFIG_PATH)
+    accounts = config.get("accounts") or []
+    enabled = bool(body.get("enabled", True))
+    if body.get("all"):
+        for a in accounts:
+            a["enabled"] = enabled
+    elif body.get("broker"):
+        b = str(body["broker"]).strip().lower()
+        for a in accounts:
+            if a.get("broker") == b:
+                a["enabled"] = enabled
+    elif body.get("id"):
+        target_id = str(body["id"]).strip()
+        match = next((a for a in accounts if a.get("id") == target_id), None)
+        if match is None:
+            raise ValueError("اکانت مورد نظر پیدا نشد.")
+        match["enabled"] = enabled
+    else:
+        raise ValueError("پارامتر id یا broker یا all ارسال نشده است.")
+    sync_legacy_request_from_accounts(config)
+    save_config(config, DEFAULT_CONFIG_PATH)
+    return config
+
+
+def _duplicate_account_from_ui(acc_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    config = load_config(DEFAULT_CONFIG_PATH)
+    accounts = config.get("accounts") or []
+    orig = next((a for a in accounts if a.get("id") == acc_id), None)
+    if orig is None:
+        raise ValueError("اکانت مورد نظر پیدا نشد.")
+    dup = copy.deepcopy(orig)
+    dup["id"] = generate_account_id()
+    dup["name"] = f"{orig['name']} (کپی)"
+    dup["enabled"] = True
+    accounts.append(dup)
+    save_config(config, DEFAULT_CONFIG_PATH)
+    return dup, config
+
+
+def _delete_account_from_ui(acc_id: str) -> dict[str, Any]:
+    config = load_config(DEFAULT_CONFIG_PATH)
+    accounts = config.get("accounts") or []
+    new_list = [a for a in accounts if a.get("id") != acc_id]
+    if len(new_list) == len(accounts):
+        raise ValueError("اکانت مورد نظر پیدا نشد.")
+    config["accounts"] = new_list
+    if new_list:
+        sync_legacy_request_from_accounts(config)
     save_config(config, DEFAULT_CONFIG_PATH)
     return config
 
@@ -761,12 +1267,24 @@ class OMSRequestHandler(BaseHTTPRequestHandler):
                 ntp_cache = MANAGER.get_ntp_cache()
                 offset_sec = float(ntp_cache["median_offset_sec"]) if ntp_cache else 0.0
                 now_epoch = time.time()
+                sanitized_accounts = _sanitize_accounts_for_ui(
+                    config, now_epoch=now_epoch, ntp_offset_sec=offset_sec
+                )
+                enabled_accounts = [a for a in sanitized_accounts if a["enabled"]]
+                is_ph = (
+                    all(a["is_placeholder"] for a in sanitized_accounts)
+                    if sanitized_accounts
+                    else _is_placeholder_config(config)
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
                         "config": _sanitize_config_for_ui(config),
-                        "is_placeholder": _is_placeholder_config(config),
+                        "accounts": sanitized_accounts,
+                        "enabled_count": len(enabled_accounts),
+                        "broker_presets": list(BROKER_PRESETS.values()),
+                        "is_placeholder": is_ph,
                         "server_time_epoch": now_epoch,
                         "ntp_offset_sec": offset_sec,
                         "ntp_cache": ntp_cache,
@@ -854,10 +1372,81 @@ class OMSRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/accounts":
+                acc, config = _create_account_from_ui(body)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "account_id": acc["id"],
+                        "accounts": _sanitize_accounts_for_ui(config),
+                        "config": _sanitize_config_for_ui(config),
+                    },
+                )
+                return
+
+            if path == "/api/accounts/update":
+                acc, config = _update_account_from_ui(body)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "account_id": acc["id"],
+                        "accounts": _sanitize_accounts_for_ui(config),
+                        "config": _sanitize_config_for_ui(config),
+                    },
+                )
+                return
+
+            if path == "/api/accounts/toggle":
+                config = _toggle_accounts_from_ui(body)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "accounts": _sanitize_accounts_for_ui(config),
+                    },
+                )
+                return
+
+            if path == "/api/accounts/duplicate":
+                acc_id = str(body.get("id") or "").strip()
+                if not acc_id:
+                    raise ValueError("شناسه اکانت ارسال نشده است.")
+                dup, config = _duplicate_account_from_ui(acc_id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "account_id": dup["id"],
+                        "accounts": _sanitize_accounts_for_ui(config),
+                    },
+                )
+                return
+
+            if path == "/api/accounts/delete":
+                acc_id = str(body.get("id") or "").strip()
+                if not acc_id:
+                    raise ValueError("شناسه اکانت ارسال نشده است.")
+                config = _delete_account_from_ui(acc_id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "accounts": _sanitize_accounts_for_ui(config),
+                        "config": _sanitize_config_for_ui(config),
+                    },
+                )
+                return
+
             if path == "/api/benchmark":
                 probe_url = body.get("probe_url")
+                account_id = body.get("account_id")
+                include_http_date = bool(body.get("include_http_date", True))
                 result = _run_network_benchmark(
-                    str(probe_url) if probe_url is not None else None
+                    str(probe_url) if probe_url is not None else None,
+                    account_id=str(account_id) if account_id else None,
+                    include_http_date=include_http_date,
                 )
                 self._send_json(HTTPStatus.OK, {"ok": True, **result})
                 return
@@ -866,29 +1455,58 @@ class OMSRequestHandler(BaseHTTPRequestHandler):
                 open_in_sec = float(body.get("open_in_sec", 5.0))
                 rate_limit_ms = float(body.get("rate_limit_ms", 350.0))
                 open_in_sec = max(2.5, min(30.0, open_in_sec))
+                req_ids = body.get("account_ids")
+                account_ids = [str(x) for x in req_ids] if isinstance(req_ids, list) else None
                 job = MANAGER.start_job(
                     "mock",
                     open_in_sec=open_in_sec,
                     rate_limit_ms=rate_limit_ms,
+                    account_ids=account_ids,
                 )
                 self._send_json(HTTPStatus.OK, {"ok": True, "job": job})
                 return
 
             if path == "/api/run/live":
                 config = load_config(DEFAULT_CONFIG_PATH)
-                if _is_placeholder_config(config):
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {
-                            "ok": False,
-                            "error": (
-                                "هنوز دستور cURL واقعی کارگزاری وارد نشده است "
-                                "(تنظیمات فعلی مقادیر نمونه هستند)."
-                            ),
-                        },
-                    )
-                    return
-                job = MANAGER.start_job("live")
+                accounts = config.get("accounts") or []
+                req_ids = body.get("account_ids")
+                account_ids = [str(x) for x in req_ids] if isinstance(req_ids, list) else None
+                if accounts:
+                    selected = get_selected_accounts(config, account_ids=account_ids)
+                    if not selected:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {
+                                "ok": False,
+                                "error": "حداقل یک اکانت را برای ثبت سفارش سرخطی تیک بزنید.",
+                            },
+                        )
+                        return
+                    for acc in selected:
+                        if is_placeholder_request(acc.get("request")):
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {
+                                    "ok": False,
+                                    "error": f"اکانت «{acc.get('name')}» هنوز دستور cURL واقعی ندارد.",
+                                },
+                            )
+                            return
+                    job = MANAGER.start_job("live", account_ids=[a["id"] for a in selected])
+                else:
+                    if _is_placeholder_config(config):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {
+                                "ok": False,
+                                "error": (
+                                    "هنوز دستور cURL واقعی کارگزاری وارد نشده است "
+                                    "(تنظیمات فعلی مقادیر نمونه هستند)."
+                                ),
+                            },
+                        )
+                        return
+                    job = MANAGER.start_job("live")
                 self._send_json(HTTPStatus.OK, {"ok": True, "job": job})
                 return
 

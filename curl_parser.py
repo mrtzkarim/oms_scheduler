@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from config_manager import DEFAULT_CONFIG_PATH, load_config, save_config
 
@@ -433,6 +434,11 @@ def import_curl_to_config(
 
     if warmup_url is not None:
         config["warmup"]["warmup_url"] = warmup_url.strip()
+    else:
+        existing_warmup = str(config.get("warmup", {}).get("warmup_url", "")).strip()
+        if existing_warmup:
+            if urlparse(existing_warmup).netloc.lower() != urlparse(parsed.order_url).netloc.lower():
+                config["warmup"]["warmup_url"] = ""
 
     save_config(config, config_path)
     return parsed, config

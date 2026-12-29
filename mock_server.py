@@ -22,7 +22,7 @@ class MockOMSState:
         self.server_offset_ms = server_offset_ms
         self.response_delay_ms = max(0.0, float(response_delay_ms))
         self._lock = threading.Lock()
-        self._last_order_perf: float | None = None
+        self._last_order_perf_by_key: dict[str, float] = {}
         self._connection_seq = 0
         self._order_seq = 0
         self.events: list[dict[str, Any]] = []
@@ -40,16 +40,19 @@ class MockOMSState:
         payload: dict[str, Any] | str | None,
         connection_id: int,
         connection_reused: bool,
+        account_key: str = "default",
     ) -> tuple[int, dict[str, Any]]:
         with self._lock:
             now_perf = time.perf_counter()
             now_epoch = self.server_now_epoch()
             now_iso = datetime.fromtimestamp(now_epoch).strftime("%H:%M:%S.") + f"{int((now_epoch % 1) * 1000):03d}"
 
+            key = (account_key or "default").strip() or "default"
             gap_ms: float | None = None
-            if self._last_order_perf is not None:
-                gap_ms = (now_perf - self._last_order_perf) * 1000.0
-            self._last_order_perf = now_perf
+            prev_perf = self._last_order_perf_by_key.get(key)
+            if prev_perf is not None:
+                gap_ms = (now_perf - prev_perf) * 1000.0
+            self._last_order_perf_by_key[key] = now_perf
 
             if gap_ms is not None and gap_ms < self.rate_limit_ms:
                 body = {
@@ -159,6 +162,12 @@ class _MockOMSRequestHandler(BaseHTTPRequestHandler):
         self._connection_id = server.oms_state.next_connection_id()
         self._conn_request_count = 0
 
+    def date_time_string(self, timestamp: float | None = None) -> str:
+        if timestamp is None:
+            server: _MockOMSHTTPServer = self.server  # type: ignore[assignment]
+            timestamp = server.oms_state.server_now_epoch()
+        return super().date_time_string(timestamp)
+
     def log_message(self, format: str, *args: Any) -> None:
         return
 
@@ -221,10 +230,16 @@ class _MockOMSRequestHandler(BaseHTTPRequestHandler):
             payload = decoded
 
         reused = self._conn_request_count > 0
+        account_key = (
+            self.headers.get("X-Account-Id")
+            or self.headers.get("Authorization")
+            or "default"
+        )
         status_code, response_payload = server.oms_state.evaluate_order(
             payload=payload,
             connection_id=self._connection_id,
             connection_reused=reused,
+            account_key=account_key,
         )
         if server.oms_state.response_delay_ms > 0.0:
             time.sleep(server.oms_state.response_delay_ms / 1000.0)

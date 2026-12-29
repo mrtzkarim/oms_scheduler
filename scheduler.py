@@ -5,7 +5,8 @@ import json
 import random
 import threading
 import time
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,7 @@ from rich.table import Table
 
 from calibrator import is_order_accepted
 from clock_sync import (
+    HTTPServerClockResult,
     HighPriorityExecution,
     HighResolutionTimer,
     NTPSyncResult,
@@ -29,9 +31,10 @@ from clock_sync import (
     parse_target_time,
     precise_wait_perf,
     precise_wait_until,
+    probe_http_server_clock,
     sync_ntp_offset,
 )
-from config_manager import PROJECT_ROOT
+from config_manager import PROJECT_ROOT, build_account_execution_config
 
 try:
     from curl_cffi import CurlInfo, CurlOpt
@@ -241,6 +244,25 @@ class ExecutionReport:
     records: list[BurstRecord] = field(default_factory=list)
     log_path: Path | None = None
     stopped_early_after_index: int | None = None
+    account_id: str | None = None
+    account_name: str | None = None
+    broker: str | None = None
+    broker_label: str | None = None
+    http_date_sync: HTTPServerClockResult | None = None
+    applied_http_date_shift_ms: float | None = None
+    applied_rtt_shift_ms: float | None = None
+    oms_queue_lead_ms: float = 0.0
+    stagger_offset_ms: float = 0.0
+    error: str | None = None
+
+
+@dataclass(slots=True)
+class MultiAccountExecutionReport:
+    target_epoch: float
+    target_time_str: str
+    ntp_sync: NTPSyncResult | None
+    reports: list[ExecutionReport] = field(default_factory=list)
+    http_date_by_host: dict[str, HTTPServerClockResult] = field(default_factory=dict)
 
 
 class PersistentHTTPClient:
@@ -539,16 +561,22 @@ def _prepare_warmup_headers(headers: dict[str, str]) -> dict[str, str]:
     }
 
 
-def _resolve_log_path(log_dir_cfg: str) -> Path:
+def _resolve_log_path(log_dir_cfg: str, suffix_tag: str | None = None) -> Path:
     log_dir = Path(log_dir_cfg)
     if not log_dir.is_absolute():
         log_dir = PROJECT_ROOT / log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    candidate = log_dir / f"run_{stamp}.jsonl"
+    clean_tag = ""
+    if suffix_tag:
+        safe = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in suffix_tag)
+        safe = safe.strip("_")[:28]
+        if safe:
+            clean_tag = f"_{safe}"
+    candidate = log_dir / f"run_{stamp}{clean_tag}.jsonl"
     suffix = 1
     while candidate.exists():
-        candidate = log_dir / f"run_{stamp}_{suffix}.jsonl"
+        candidate = log_dir / f"run_{stamp}{clean_tag}_{suffix}.jsonl"
         suffix += 1
     return candidate
 
@@ -860,20 +888,39 @@ def execute_scheduled_burst(
     *,
     target_epoch: float | None = None,
     ntp_offset_override: float | None = None,
+    ntp_sync_override: NTPSyncResult | None = None,
     skip_ntp_sync: bool = False,
+    http_date_clock_override: HTTPServerClockResult | None = None,
     log_path: Path | None = None,
     console: Console | None = None,
     seed: int | None = None,
     on_status: Callable[[dict[str, Any]], None] | None = None,
+    manage_process_env: bool = True,
+    account_meta: dict[str, Any] | None = None,
 ) -> ExecutionReport:
     out = console or Console()
+    acc_id = str(account_meta.get("id")) if account_meta and account_meta.get("id") else None
+    acc_name = str(account_meta.get("name")) if account_meta and account_meta.get("name") else None
+    acc_broker = str(account_meta.get("broker")) if account_meta and account_meta.get("broker") else None
+    acc_broker_label = (
+        str(account_meta.get("broker_label"))
+        if account_meta and account_meta.get("broker_label")
+        else None
+    )
 
     def _emit(stage: str, **extra: Any) -> None:
         if on_status is not None:
+            payload: dict[str, Any] = {"stage": stage, **extra}
+            if acc_id is not None:
+                payload["account_id"] = acc_id
+                payload["account_name"] = acc_name
+                payload["broker"] = acc_broker
+                payload["broker_label"] = acc_broker_label
             try:
-                on_status({"stage": stage, **extra})
+                on_status(payload)
             except Exception:
                 pass
+
     req_cfg = config["request"]
     warmup_cfg = config["warmup"]
     timing_cfg = config["timing"]
@@ -882,8 +929,10 @@ def execute_scheduled_burst(
     log_cfg = config["logging"]
 
     ntp_samples_per_server = max(1, int(timing_cfg.get("ntp_samples_per_server", 5)))
-    ntp_sync_result: NTPSyncResult | None = None
-    if ntp_offset_override is not None:
+    ntp_sync_result: NTPSyncResult | None = ntp_sync_override
+    if ntp_sync_override is not None:
+        ntp_offset_sec = ntp_sync_override.median_offset_sec
+    elif ntp_offset_override is not None:
         ntp_offset_sec = float(ntp_offset_override)
     elif skip_ntp_sync:
         ntp_offset_sec = 0.0
@@ -925,7 +974,16 @@ def execute_scheduled_burst(
         )
 
     target_time_str = format_epoch_hms(target_epoch)
+    original_target_epoch = target_epoch
+    original_target_time_str = target_time_str
     spin_window_ms = float(timing_cfg.get("spin_window_ms", 120.0))
+    dynamic_rtt_compensation = bool(timing_cfg.get("dynamic_rtt_compensation", False))
+    max_rtt_shift_ms = max(0.0, float(timing_cfg.get("max_rtt_shift_ms", 250.0)))
+    oms_queue_lead_ms = max(0.0, float(timing_cfg.get("oms_queue_lead_ms", 0.0)))
+    stagger_offset_ms = float(timing_cfg.get("stagger_offset_ms", 0.0))
+    http_date_sync_enabled = bool(timing_cfg.get("http_date_sync", False))
+    http_date_max_offset_ms = max(50.0, float(timing_cfg.get("http_date_max_offset_ms", 1500.0)))
+    expected_fire_epoch = original_target_epoch - (oms_queue_lead_ms / 1000.0) + (stagger_offset_ms / 1000.0)
     warmup_lead_sec = max(0.0, float(warmup_cfg.get("warmup_lead_sec", 15.0)))
     keepalive_interval_sec = max(1.0, float(warmup_cfg.get("keepalive_interval_sec", 5.0)))
     final_heartbeat_lead_sec = max(0.8, float(warmup_cfg.get("final_heartbeat_lead_sec", 1.5)))
@@ -987,7 +1045,15 @@ def execute_scheduled_burst(
         burst_count=burst_count,
     )
 
-    with PreventSystemSleep(), HighResolutionTimer(1), HighPriorityExecution(), ExitStack() as stack:
+    proc_env_cm = (
+        ExitStack()
+    )
+    with proc_env_cm as env_stack:
+        if manage_process_env:
+            env_stack.enter_context(PreventSystemSleep())
+            env_stack.enter_context(HighResolutionTimer(1))
+            env_stack.enter_context(HighPriorityExecution())
+        stack = env_stack
         clients: list[PersistentHTTPClient] = [
             stack.enter_context(
                 PersistentHTTPClient(
@@ -1023,7 +1089,12 @@ def execute_scheduled_burst(
                 f"({warmup_epoch - now_ntp:.2f}s)...[/dim]"
             )
             # For waits >25s, re-sync NTP ~8s before warmup to eliminate local clock drift.
-            if not skip_ntp_sync and ntp_offset_override is None and (warmup_epoch - now_ntp) > 25.0:
+            if (
+                not skip_ntp_sync
+                and ntp_offset_override is None
+                and ntp_sync_override is None
+                and (warmup_epoch - now_ntp) > 25.0
+            ):
                 resync_epoch = warmup_epoch - 8.0
                 _wait_until_ntp_epoch(resync_epoch, spin_ms=30.0)
                 fresh_ntp = sync_ntp_offset(
@@ -1119,10 +1190,73 @@ def execute_scheduled_burst(
             )
             out.print(f"[yellow]Pre-warm failed (continuing):[/yellow] {exc}")
 
+        # Optional HTTP Date Edge Sync (syncing directly against the broker's Date header rollover)
+        http_date_result: HTTPServerClockResult | None = http_date_clock_override
+        if (
+            http_date_sync_enabled
+            and http_date_result is None
+            and warmup_result is not None
+            and warmup_result.error is None
+            and (expected_fire_epoch - _current_ntp_epoch()) > 2.6
+        ):
+            _emit("syncing_http_date", url=warmup_url)
+            http_date_result = probe_http_server_clock(
+                client.raw_session,
+                warmup_url,
+                method=warmup_method,
+                headers=warmup_headers,
+                timeout_sec=min(float(client_cfg.get("timeout_sec", 10.0)), 4.0),
+                ntp_sync=ntp_sync_result,
+                ntp_offset_sec=ntp_offset_sec,
+            )
+            if http_date_result.success:
+                _emit(
+                    "http_date_synced",
+                    url=warmup_url,
+                    http_date_offset_ms=round(http_date_result.server_vs_ntp_offset_ms or 0.0, 2),
+                    http_date_error_ms=round(http_date_result.estimated_error_ms or 0.0, 2),
+                    probes_sent=http_date_result.probes_sent,
+                )
+            else:
+                _emit(
+                    "http_date_sync_failed",
+                    url=warmup_url,
+                    error=http_date_result.error,
+                )
+
+        applied_http_date_shift_ms: float | None = None
+        http_date_shift_ms = 0.0
+        if (
+            http_date_sync_enabled
+            and http_date_result is not None
+            and http_date_result.success
+            and http_date_result.server_vs_ntp_offset_ms is not None
+        ):
+            raw_shift = float(http_date_result.server_vs_ntp_offset_ms)
+            est_err = float(http_date_result.estimated_error_ms or 0.0)
+            if abs(raw_shift) <= http_date_max_offset_ms and est_err <= 180.0:
+                http_date_shift_ms = raw_shift
+                applied_http_date_shift_ms = raw_shift
+                expected_fire_epoch = (
+                    original_target_epoch
+                    - (http_date_shift_ms / 1000.0)
+                    - (oms_queue_lead_ms / 1000.0)
+                    + (stagger_offset_ms / 1000.0)
+                )
+                out.print(
+                    f"[cyan]HTTP Date Edge Sync:[/cyan] broker offset={raw_shift:+.1f} ms "
+                    f"(±{est_err:.1f} ms, {http_date_result.probes_sent} probes)"
+                )
+            else:
+                out.print(
+                    f"[yellow]HTTP Date Edge Sync ignored:[/yellow] offset={raw_shift:+.1f} ms, "
+                    f"err=±{est_err:.1f} ms (outside safety bounds)"
+                )
+
         # Multi-stage keep-alive heartbeats when warmup_lead_sec > 3.0s
         if warmup_lead_sec > 3.0 and warmup_result is not None and warmup_result.error is None:
             heartbeat_epochs: list[float] = []
-            final_hb_epoch = target_epoch - min(final_heartbeat_lead_sec, warmup_lead_sec - 1.0)
+            final_hb_epoch = expected_fire_epoch - min(final_heartbeat_lead_sec, warmup_lead_sec - 1.0)
             if final_hb_epoch > _current_ntp_epoch() + 0.5:
                 t_cursor = _current_ntp_epoch() + keepalive_interval_sec
                 while t_cursor < final_hb_epoch - 1.5:
@@ -1133,7 +1267,7 @@ def execute_scheduled_burst(
             for hb_idx, hb_epoch in enumerate(heartbeat_epochs):
                 if hb_epoch > _current_ntp_epoch() + 0.05:
                     _wait_until_ntp_epoch(hb_epoch, spin_ms=20.0)
-                if target_epoch - _current_ntp_epoch() < 0.6:
+                if expected_fire_epoch - _current_ntp_epoch() < 0.6:
                     break
                 try:
                     hb_resp, hb_rtt_ms = _do_warmup_probe(client)
@@ -1146,7 +1280,7 @@ def execute_scheduled_burst(
                     # On the final heartbeat, keep secondary pool sockets warm as well
                     if hb_idx == len(heartbeat_epochs) - 1:
                         for sec_client in clients[1:]:
-                            if target_epoch - _current_ntp_epoch() < 0.5:
+                            if expected_fire_epoch - _current_ntp_epoch() < 0.5:
                                 break
                             try:
                                 _do_warmup_probe(sec_client)
@@ -1161,6 +1295,33 @@ def execute_scheduled_burst(
             baseline_net_rtt_ms = warm_keepalive_rtt_ms
         elif warmup_result is not None and warmup_result.connect_ms is not None and warmup_result.connect_ms > 0.0:
             baseline_net_rtt_ms = warmup_result.connect_ms
+
+        applied_rtt_shift_ms: float | None = None
+        applied_total_shift_ms: float | None = None
+        rtt_component_ms = 0.0
+        if dynamic_rtt_compensation and baseline_net_rtt_ms is not None and baseline_net_rtt_ms > 0.0:
+            rtt_component_ms = min(baseline_net_rtt_ms / 2.0, max_rtt_shift_ms)
+        # Positive shift fires EARLIER; negative shift (e.g. stagger or broker behind NTP) fires LATER
+        requested_total_shift_ms = (
+            http_date_shift_ms + rtt_component_ms + oms_queue_lead_ms - stagger_offset_ms
+        )
+
+        if abs(requested_total_shift_ms) > 0.001:
+            now_after_warm = _current_ntp_epoch()
+            adjusted_epoch = original_target_epoch - (requested_total_shift_ms / 1000.0)
+            if adjusted_epoch < now_after_warm + 0.05:
+                adjusted_epoch = min(original_target_epoch, now_after_warm + 0.05)
+            target_epoch = adjusted_epoch
+            target_time_str = format_epoch_hms(target_epoch)
+            applied_total_shift_ms = (original_target_epoch - target_epoch) * 1000.0
+            if rtt_component_ms > 0.0:
+                applied_rtt_shift_ms = rtt_component_ms
+            out.print(
+                f"[magenta]Lead-Time Shift:[/magenta] {-applied_total_shift_ms:+.2f} ms "
+                f"(HTTP Date={-http_date_shift_ms:+.1f} ms, net RTT/2=-{rtt_component_ms:.2f} ms, "
+                f"OMS queue=-{oms_queue_lead_ms:.1f} ms, stagger=+{stagger_offset_ms:.1f} ms) "
+                f"-> {original_target_time_str} -> {target_time_str}"
+            )
 
         _emit(
             "warmup_done",
@@ -1189,6 +1350,32 @@ def execute_scheduled_burst(
             "armed",
             target_epoch=target_epoch,
             target_time=target_time_str,
+            desired_arrival_time=original_target_time_str if applied_total_shift_ms is not None else None,
+            dynamic_rtt_shift_ms=(
+                round(applied_rtt_shift_ms, 2) if applied_rtt_shift_ms is not None else None
+            ),
+            oms_queue_lead_ms=(
+                round(oms_queue_lead_ms, 1) if oms_queue_lead_ms > 0.0 else None
+            ),
+            stagger_offset_ms=(
+                round(stagger_offset_ms, 1) if abs(stagger_offset_ms) > 0.0 else None
+            ),
+            http_date_shift_ms=(
+                round(applied_http_date_shift_ms, 2)
+                if applied_http_date_shift_ms is not None
+                else None
+            ),
+            http_date_error_ms=(
+                round(http_date_result.estimated_error_ms, 1)
+                if (http_date_result and http_date_result.estimated_error_ms is not None)
+                else None
+            ),
+            total_lead_shift_ms=(
+                round(applied_total_shift_ms, 2) if applied_total_shift_ms is not None else None
+            ),
+            baseline_net_rtt_ms=(
+                round(baseline_net_rtt_ms, 2) if baseline_net_rtt_ms is not None else None
+            ),
             remaining_sec=round(max(0.0, remaining_to_target), 3),
             burst_count=burst_count,
             backend=backend_name,
@@ -1254,7 +1441,7 @@ def execute_scheduled_burst(
                     scheduled_perfs.append(scheduled_perfs[-1] + (gap_ms / 1000.0))
 
                 handover_lead_sec = 0.003  # wake worker 3ms early so worker finishes final spin
-                with PauseGC():
+                with (PauseGC() if manage_process_env else nullcontext()):
                     for idx, sched_perf in enumerate(scheduled_perfs):
                         if stop_on_success and stop_event.is_set():
                             break
@@ -1309,7 +1496,7 @@ def execute_scheduled_burst(
 
             prev_sent_perf = None
 
-            with PauseGC():
+            with (PauseGC() if manage_process_env else nullcontext()):
                 for idx in range(burst_count):
                     if idx == 0:
                         scheduled_perf = target_perf
@@ -1419,7 +1606,10 @@ def execute_scheduled_burst(
                         stopped_early_after_index = idx + 1
                         break
 
-    resolved_log_path = log_path or _resolve_log_path(str(log_cfg.get("log_dir", "logs")))
+    suffix_tag = f"{acc_broker or 'acc'}_{acc_id[-6:]}" if acc_id else None
+    resolved_log_path = log_path or _resolve_log_path(
+        str(log_cfg.get("log_dir", "logs")), suffix_tag=suffix_tag
+    )
     _write_jsonl_log(records, resolved_log_path)
 
     report = ExecutionReport(
@@ -1431,6 +1621,15 @@ def execute_scheduled_burst(
         records=records,
         log_path=resolved_log_path,
         stopped_early_after_index=stopped_early_after_index,
+        account_id=acc_id,
+        account_name=acc_name,
+        broker=acc_broker,
+        broker_label=acc_broker_label,
+        http_date_sync=http_date_result,
+        applied_http_date_shift_ms=applied_http_date_shift_ms,
+        applied_rtt_shift_ms=applied_rtt_shift_ms,
+        oms_queue_lead_ms=oms_queue_lead_ms,
+        stagger_offset_ms=stagger_offset_ms,
     )
     print_execution_summary(report, console=out)
     _emit(
@@ -1440,3 +1639,285 @@ def execute_scheduled_burst(
         stopped_early_after_index=stopped_early_after_index,
     )
     return report
+
+
+def execute_multi_account_burst(
+    global_config: dict[str, Any],
+    accounts: list[dict[str, Any]],
+    *,
+    target_epoch: float | None = None,
+    ntp_offset_override: float | None = None,
+    skip_ntp_sync: bool = False,
+    console: Console | None = None,
+    seed: int | None = None,
+    on_status: Callable[[dict[str, Any]], None] | None = None,
+) -> MultiAccountExecutionReport:
+    """Orchestrates synchronized multi-account / multi-broker burst execution.
+
+    Shares one NTP sync across all accounts, deduplicates HTTP Date Edge Sync per unique
+    broker host, warms every account's isolated TLS/HTTP2 pool in parallel, and dispatches
+    all checked accounts simultaneously (or with per-account stagger_offset_ms).
+    """
+    if not accounts:
+        raise ValueError("هیچ اکانت فعالی برای ارسال انتخاب نشده است.")
+
+    emit_lock = threading.Lock()
+
+    def _emit_global(stage: str, **extra: Any) -> None:
+        if on_status is not None:
+            with emit_lock:
+                try:
+                    on_status({"stage": stage, **extra})
+                except Exception:
+                    pass
+
+    def _emit_threadsafe(data: dict[str, Any]) -> None:
+        if on_status is not None:
+            with emit_lock:
+                try:
+                    on_status(data)
+                except Exception:
+                    pass
+
+    timing_cfg = global_config["timing"]
+    warmup_cfg = global_config["warmup"]
+    client_cfg = global_config["client"]
+
+    ntp_samples_per_server = max(1, int(timing_cfg.get("ntp_samples_per_server", 5)))
+    ntp_sync_result: NTPSyncResult | None = None
+    if ntp_offset_override is not None:
+        ntp_offset_sec = float(ntp_offset_override)
+    elif skip_ntp_sync:
+        ntp_offset_sec = 0.0
+    else:
+        ntp_sync_result = sync_ntp_offset(
+            servers=timing_cfg.get("ntp_servers", []),
+            timeout_sec=float(timing_cfg.get("ntp_timeout_sec", 2.0)),
+            samples_per_server=ntp_samples_per_server,
+        )
+        ntp_offset_sec = ntp_sync_result.median_offset_sec
+
+    def _now_ntp() -> float:
+        if ntp_sync_result is not None:
+            return ntp_sync_result.ntp_now()
+        return time.time() + ntp_offset_sec
+
+    if target_epoch is None:
+        target_epoch = parse_target_time(
+            str(timing_cfg["target_time"]),
+            ntp_offset=ntp_offset_sec,
+            reference_epoch=_now_ntp(),
+        )
+
+    target_time_str = format_epoch_hms(target_epoch)
+    warmup_lead_sec = max(0.0, float(warmup_cfg.get("warmup_lead_sec", 15.0)))
+    warmup_epoch = target_epoch - warmup_lead_sec
+
+    _emit_global(
+        "synced",
+        ntp_offset_ms=round(ntp_offset_sec * 1000.0, 3),
+        ntp_ok=ntp_sync_result.successful_count if ntp_sync_result else 0,
+        target_epoch=target_epoch,
+        target_time=target_time_str,
+        warmup_epoch=warmup_epoch,
+        warmup_time=format_epoch_hms(warmup_epoch),
+        accounts_count=len(accounts),
+        burst_count=int(global_config.get("burst", {}).get("burst_count", 4)),
+    )
+
+    acc_configs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for acc in accounts:
+        cfg = build_account_execution_config(global_config, acc)
+        if len(accounts) > 1:
+            cfg["timing"]["spin_window_ms"] = min(
+                float(cfg["timing"].get("spin_window_ms", 120.0)), 20.0
+            )
+            if len(accounts) >= 4:
+                cfg["burst"]["connection_pool_size"] = min(
+                    int(cfg["burst"].get("connection_pool_size", 2)), 2
+                )
+        acc_configs.append((acc, cfg))
+
+    http_date_by_host: dict[str, HTTPServerClockResult] = {}
+
+    with PreventSystemSleep(), HighResolutionTimer(1), HighPriorityExecution():
+        now_ntp = _now_ntp()
+        if warmup_epoch > now_ntp + 0.2:
+            _emit_global(
+                "waiting_warmup",
+                warmup_epoch=warmup_epoch,
+                warmup_time=format_epoch_hms(warmup_epoch),
+                target_epoch=target_epoch,
+                target_time=target_time_str,
+                accounts_count=len(accounts),
+            )
+            if not skip_ntp_sync and ntp_offset_override is None and (warmup_epoch - now_ntp) > 25.0:
+                resync_epoch = warmup_epoch - 8.0
+                while True:
+                    rem = resync_epoch - _now_ntp()
+                    if rem <= 0.05:
+                        break
+                    time.sleep(min(rem, 0.5))
+                fresh_ntp = sync_ntp_offset(
+                    servers=timing_cfg.get("ntp_servers", []),
+                    timeout_sec=float(timing_cfg.get("ntp_timeout_sec", 2.0)),
+                    samples_per_server=ntp_samples_per_server,
+                )
+                if fresh_ntp.successful_count > 0:
+                    ntp_sync_result = fresh_ntp
+                    ntp_offset_sec = fresh_ntp.median_offset_sec
+                    _emit_global(
+                        "synced",
+                        ntp_offset_ms=round(ntp_offset_sec * 1000.0, 3),
+                        ntp_ok=fresh_ntp.successful_count,
+                        target_epoch=target_epoch,
+                        target_time=target_time_str,
+                        warmup_epoch=warmup_epoch,
+                        warmup_time=format_epoch_hms(warmup_epoch),
+                        accounts_count=len(accounts),
+                    )
+            while True:
+                rem = warmup_epoch - _now_ntp()
+                if rem <= 0.05:
+                    break
+                time.sleep(min(rem, 0.5))
+
+        # Deduplicated per-broker-host HTTP Date Edge Sync (runs in parallel across distinct hosts)
+        hosts_to_sync: dict[str, tuple[str, str, dict[str, str]]] = {}
+        for _, cfg in acc_configs:
+            if not bool(cfg["timing"].get("http_date_sync", False)):
+                continue
+            order_url = str(cfg["request"]["order_url"]).strip()
+            host = urlparse(order_url).netloc.lower()
+            if not host or host in hosts_to_sync:
+                continue
+            w_url = str(cfg["warmup"].get("warmup_url", "")).strip()
+            if w_url and urlparse(w_url).netloc.lower() == host:
+                probe_url, probe_method = w_url, "GET"
+            else:
+                probe_url, probe_method = derive_base_url(order_url), "HEAD"
+            hdrs = _prepare_warmup_headers(dict(cfg["request"].get("headers") or {}))
+            hosts_to_sync[host] = (probe_url, probe_method, hdrs)
+
+        if hosts_to_sync and (target_epoch - _now_ntp()) > 2.6:
+            _emit_global("syncing_http_date", hosts=list(hosts_to_sync.keys()))
+
+            def _sync_one_host(
+                host: str, info: tuple[str, str, dict[str, str]]
+            ) -> tuple[str, HTTPServerClockResult]:
+                probe_url, probe_method, hdrs = info
+                with PersistentHTTPClient(
+                    backend=str(client_cfg.get("backend", "curl_cffi")),
+                    impersonate=str(client_cfg.get("impersonate", "chrome")),
+                    timeout_sec=min(float(client_cfg.get("timeout_sec", 10.0)), 4.0),
+                    verify_tls=bool(client_cfg.get("verify_tls", True)),
+                    trust_env=bool(client_cfg.get("trust_env", False)),
+                    force_ipv4=bool(client_cfg.get("force_ipv4", True)),
+                    tcp_nodelay=bool(client_cfg.get("tcp_nodelay", True)),
+                    preconfigure_handle=False,
+                    target_url=probe_url,
+                ) as sync_client:
+                    try:
+                        sync_client.send(probe_method, probe_url, headers=hdrs, timeout_sec=3.0)
+                    except Exception:
+                        pass
+                    res = probe_http_server_clock(
+                        sync_client.raw_session,
+                        probe_url,
+                        method=probe_method,
+                        headers=hdrs,
+                        timeout_sec=min(float(client_cfg.get("timeout_sec", 10.0)), 4.0),
+                        ntp_sync=ntp_sync_result,
+                        ntp_offset_sec=ntp_offset_sec,
+                    )
+                    return host, res
+
+            with ThreadPoolExecutor(max_workers=len(hosts_to_sync)) as sync_pool:
+                futs = [
+                    sync_pool.submit(_sync_one_host, h, info)
+                    for h, info in hosts_to_sync.items()
+                ]
+                for fut in futs:
+                    try:
+                        h, res = fut.result()
+                        http_date_by_host[h] = res
+                        if res.success:
+                            _emit_global(
+                                "http_date_synced",
+                                host=h,
+                                url=res.url,
+                                http_date_offset_ms=round(res.server_vs_ntp_offset_ms or 0.0, 2),
+                                http_date_error_ms=round(res.estimated_error_ms or 0.0, 2),
+                                probes_sent=res.probes_sent,
+                            )
+                        else:
+                            _emit_global("http_date_sync_failed", host=h, error=res.error)
+                    except Exception as exc:
+                        _emit_global("http_date_sync_failed", error=str(exc))
+
+        reports_by_idx: dict[int, ExecutionReport] = {}
+
+        def _run_one_account(idx: int, acc: dict[str, Any], cfg: dict[str, Any]) -> ExecutionReport:
+            host = urlparse(str(cfg["request"]["order_url"])).netloc.lower()
+            host_clock = http_date_by_host.get(host)
+            acc_seed = (seed + idx) if seed is not None else None
+            try:
+                return execute_scheduled_burst(
+                    cfg,
+                    target_epoch=target_epoch,
+                    ntp_sync_override=ntp_sync_result,
+                    ntp_offset_override=ntp_offset_sec if ntp_sync_result is None else None,
+                    skip_ntp_sync=True,
+                    http_date_clock_override=host_clock,
+                    console=Console(quiet=True),
+                    seed=acc_seed,
+                    on_status=_emit_threadsafe,
+                    manage_process_env=False,
+                    account_meta={
+                        "id": acc["id"],
+                        "name": acc["name"],
+                        "broker": acc["broker"],
+                        "broker_label": acc["broker_label"],
+                    },
+                )
+            except Exception as exc:
+                _emit_threadsafe(
+                    {
+                        "stage": "account_error",
+                        "account_id": acc["id"],
+                        "account_name": acc["name"],
+                        "broker": acc["broker"],
+                        "error": str(exc),
+                    }
+                )
+                return ExecutionReport(
+                    backend=str(cfg["client"].get("backend", "curl_cffi")),
+                    target_epoch=target_epoch,
+                    target_time_str=target_time_str,
+                    ntp_sync=ntp_sync_result,
+                    warmup=None,
+                    records=[],
+                    account_id=acc["id"],
+                    account_name=acc["name"],
+                    broker=acc["broker"],
+                    broker_label=acc["broker_label"],
+                    http_date_sync=host_clock,
+                    error=str(exc),
+                )
+
+        with ThreadPoolExecutor(max_workers=len(acc_configs)) as pool:
+            fut_map = {
+                pool.submit(_run_one_account, i, acc, cfg): i
+                for i, (acc, cfg) in enumerate(acc_configs)
+            }
+            for fut, i in fut_map.items():
+                reports_by_idx[i] = fut.result()
+
+    ordered_reports = [reports_by_idx[i] for i in range(len(acc_configs))]
+    return MultiAccountExecutionReport(
+        target_epoch=target_epoch,
+        target_time_str=target_time_str,
+        ntp_sync=ntp_sync_result,
+        reports=ordered_reports,
+        http_date_by_host=http_date_by_host,
+    )

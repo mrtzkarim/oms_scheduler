@@ -71,13 +71,23 @@ class HTTPServerClockResult:
     url: str
     success: bool
     server_offset_sec: float | None = None
+    server_vs_ntp_offset_sec: float | None = None
     estimated_error_ms: float | None = None
+    avg_rtt_ms: float | None = None
+    observed_server_sec: int | None = None
     probes_sent: int = 0
+    method_used: str = "HEAD"
     error: str | None = None
 
     @property
     def server_offset_ms(self) -> float | None:
         return self.server_offset_sec * 1000.0 if self.server_offset_sec is not None else None
+
+    @property
+    def server_vs_ntp_offset_ms(self) -> float | None:
+        if self.server_vs_ntp_offset_sec is not None:
+            return self.server_vs_ntp_offset_sec * 1000.0
+        return self.server_offset_ms
 
 
 @dataclass(slots=True)
@@ -416,61 +426,122 @@ def probe_http_server_clock(
     method: str = "HEAD",
     headers: dict[str, str] | None = None,
     timeout_sec: float = 5.0,
-    max_probes: int = 25,
-    probe_interval_sec: float = 0.045,
+    max_probes: int = 90,
+    max_wait_sec: float = 2.4,
+    probe_interval_sec: float = 0.030,
+    ntp_sync: NTPSyncResult | None = None,
+    ntp_offset_sec: float = 0.0,
 ) -> HTTPServerClockResult:
-    """Estimates target HTTP server clock offset by detecting a 1-second Date header rollover."""
+    """Estimates target HTTP server clock offset vs NTP by detecting a 1-second Date rollover.
+
+    Uses monotonic time.perf_counter() anchored to NTP for immune-to-step timing,
+    automatically falls back from HEAD to GET if Date header is missing or 405,
+    and tightens probing around the predicted rollover for ~10-20ms precision.
+    """
     req_headers = dict(headers or {})
+    active_method = method.upper().strip() or "HEAD"
+    if ntp_sync is not None:
+        anchor_ntp, anchor_perf = ntp_sync.anchor()
+        anchor_wall = anchor_ntp - ntp_sync.median_offset_sec
+    else:
+        anchor_perf = time.perf_counter()
+        anchor_wall = time.time()
+        anchor_ntp = anchor_wall + ntp_offset_sec
+
+    start_perf = time.perf_counter()
     prev_sec: int | None = None
-    prev_mid_local: float | None = None
+    prev_mid_ntp: float | None = None
+    prev_mid_wall: float | None = None
     probes_sent = 0
+    rtts_ms: list[float] = []
+    tried_get_fallback = active_method == "GET"
+
+    def _send_probe(probe_method: str) -> tuple[Any, float, float]:
+        p0 = time.perf_counter()
+        resp = session.request(probe_method, url, headers=req_headers, timeout=timeout_sec)
+        p1 = time.perf_counter()
+        return resp, p0, p1
 
     try:
-        for _ in range(max(2, max_probes)):
-            t0 = time.time()
-            resp = session.request(method, url, headers=req_headers, timeout=timeout_sec)
-            t1 = time.time()
+        for _ in range(max(4, max_probes)):
+            if probes_sent > 1 and (time.perf_counter() - start_perf) >= max_wait_sec:
+                break
+            resp, p0, p1 = _send_probe(active_method)
             probes_sent += 1
+            rtt_ms = (p1 - p0) * 1000.0
+            rtts_ms.append(rtt_ms)
 
             date_hdr = resp.headers.get("date") or resp.headers.get("Date")
+            if (not date_hdr or int(resp.status_code) in (405, 501)) and not tried_get_fallback:
+                tried_get_fallback = True
+                active_method = "GET"
+                resp, p0, p1 = _send_probe(active_method)
+                probes_sent += 1
+                rtt_ms = (p1 - p0) * 1000.0
+                rtts_ms.append(rtt_ms)
+                date_hdr = resp.headers.get("date") or resp.headers.get("Date")
+
             if not date_hdr:
                 return HTTPServerClockResult(
                     url=url,
                     success=False,
                     probes_sent=probes_sent,
+                    method_used=active_method,
                     error="Server response did not include a Date header.",
                 )
 
             server_sec = int(parsedate_to_datetime(str(date_hdr)).timestamp())
-            mid_local = (t0 + t1) / 2.0
+            mid_perf = (p0 + p1) / 2.0
+            mid_ntp = anchor_ntp + (mid_perf - anchor_perf)
+            mid_wall = anchor_wall + (mid_perf - anchor_perf)
 
-            if prev_sec is not None and server_sec > prev_sec and prev_mid_local is not None:
-                edge_local = (prev_mid_local + mid_local) / 2.0
-                edge_uncertainty_ms = ((mid_local - prev_mid_local) / 2.0) * 1000.0
-                offset_sec = float(server_sec) - edge_local
+            if prev_sec is not None and server_sec == prev_sec + 1 and prev_mid_ntp is not None and prev_mid_wall is not None:
+                edge_ntp = (prev_mid_ntp + mid_ntp) / 2.0
+                edge_wall = (prev_mid_wall + mid_wall) / 2.0
+                avg_rtt = statistics.fmean(rtts_ms) if rtts_ms else rtt_ms
+                bracket_half_ms = ((mid_ntp - prev_mid_ntp) / 2.0) * 1000.0
+                edge_uncertainty_ms = bracket_half_ms + (avg_rtt / 2.0)
+                offset_vs_ntp = float(server_sec) - edge_ntp
+                offset_vs_wall = float(server_sec) - edge_wall
                 return HTTPServerClockResult(
                     url=url,
                     success=True,
-                    server_offset_sec=offset_sec,
+                    server_offset_sec=offset_vs_wall,
+                    server_vs_ntp_offset_sec=offset_vs_ntp,
                     estimated_error_ms=edge_uncertainty_ms,
+                    avg_rtt_ms=avg_rtt,
+                    observed_server_sec=server_sec,
                     probes_sent=probes_sent,
+                    method_used=active_method,
                 )
 
             prev_sec = server_sec
-            prev_mid_local = mid_local
-            time.sleep(probe_interval_sec)
+            prev_mid_ntp = mid_ntp
+            prev_mid_wall = mid_wall
+
+            # Adaptive interval: tighter polling when RTT is low so rollover bracket stays narrow
+            avg_so_far = statistics.fmean(rtts_ms[-4:])
+            sleep_sec = probe_interval_sec
+            if avg_so_far < 15.0:
+                sleep_sec = min(probe_interval_sec, 0.018)
+            elif avg_so_far > 80.0:
+                sleep_sec = max(probe_interval_sec, 0.045)
+            time.sleep(sleep_sec)
 
         return HTTPServerClockResult(
             url=url,
             success=False,
             probes_sent=probes_sent,
-            error="Did not observe a Date header rollover within probe budget.",
+            method_used=active_method,
+            avg_rtt_ms=statistics.fmean(rtts_ms) if rtts_ms else None,
+            error="Did not observe a clean 1-second Date header rollover within probe budget.",
         )
     except Exception as exc:
         return HTTPServerClockResult(
             url=url,
             success=False,
             probes_sent=probes_sent,
+            method_used=active_method,
             error=str(exc),
         )
 

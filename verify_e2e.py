@@ -10,11 +10,20 @@ from pathlib import Path
 from rich.console import Console
 
 from calibrator import analyze_log_file, print_calibration_report
-from clock_sync import benchmark_host_rtt, format_epoch_hms, sync_ntp_offset
-from config_manager import DEFAULT_CONFIG
+from clock_sync import (
+    benchmark_host_rtt,
+    format_epoch_hms,
+    probe_http_server_clock,
+    sync_ntp_offset,
+)
+from config_manager import DEFAULT_CONFIG, normalize_account
 from curl_parser import import_curl_to_config, parse_curl
 from mock_server import MockOMSServer
-from scheduler import PersistentHTTPClient, execute_scheduled_burst
+from scheduler import (
+    PersistentHTTPClient,
+    execute_multi_account_burst,
+    execute_scheduled_burst,
+)
 
 
 def _ensure_utf8() -> None:
@@ -219,23 +228,164 @@ def test_e2e_mock_oms(console: Console) -> dict[str, object]:
         }
 
 
+def test_http_date_and_multi_account(console: Console) -> dict[str, object]:
+    """Verifies HTTP Date Edge Sync and Multi-Account / Multi-Broker concurrent execution."""
+    base_cfg = copy.deepcopy(DEFAULT_CONFIG)
+    base_cfg["burst"]["burst_count"] = 2
+    base_cfg["burst"]["min_gap_ms"] = 360.0
+    base_cfg["burst"]["max_gap_ms"] = 380.0
+    base_cfg["burst"]["stop_on_success"] = False
+    base_cfg["warmup"]["warmup_lead_sec"] = 3.5
+    base_cfg["timing"]["http_date_sync"] = True
+
+    open_epoch = time.time() + 6.0
+    with (
+        MockOMSServer(open_epoch=open_epoch, rate_limit_ms=320.0, server_offset_ms=0.0) as mock_mofid,
+        MockOMSServer(open_epoch=open_epoch, rate_limit_ms=320.0, server_offset_ms=350.0) as mock_farabi,
+    ):
+        # 1) Direct probe_http_server_clock accuracy check against +350ms offset server
+        with PersistentHTTPClient(backend="curl_cffi") as c:
+            hd = probe_http_server_clock(
+                c.raw_session,
+                mock_farabi.warmup_url,
+                method="GET",
+                ntp_offset_sec=0.0,
+            )
+            assert hd.success, f"HTTP Date Edge Sync failed: {hd.error}"
+            assert hd.server_vs_ntp_offset_ms is not None
+            assert 250.0 <= hd.server_vs_ntp_offset_ms <= 450.0, (
+                f"Expected ~+350ms HTTP Date offset, got {hd.server_vs_ntp_offset_ms:.1f}ms"
+            )
+
+        # 2) Multi-account concurrent run: 2 accounts on Mofid (+0ms & +40ms stagger) + 1 on Farabi (+350ms server offset)
+        accounts = [
+            normalize_account(
+                {
+                    "id": "acc_mofid_1",
+                    "name": "مفید ۱",
+                    "broker": "mofid",
+                    "broker_label": "مفید",
+                    "enabled": True,
+                    "request": {
+                        "order_url": mock_mofid.order_url,
+                        "method": "POST",
+                        "headers": {"Authorization": "Bearer mofid-token-1"},
+                        "payload": {"symbol": "ختوسعه", "price": 8340, "quantity": 1000},
+                    },
+                    "warmup": {"warmup_url": mock_mofid.warmup_url},
+                    "timing": {"oms_queue_lead_ms": 0.0, "stagger_offset_ms": 0.0, "http_date_sync": True},
+                },
+                index=1,
+            ),
+            normalize_account(
+                {
+                    "id": "acc_mofid_2",
+                    "name": "مفید ۲ (پلکانی)",
+                    "broker": "mofid",
+                    "broker_label": "مفید",
+                    "enabled": True,
+                    "request": {
+                        "order_url": mock_mofid.order_url,
+                        "method": "POST",
+                        "headers": {"Authorization": "Bearer mofid-token-2"},
+                        "payload": {"symbol": "ختوسعه", "price": 8340, "quantity": 2000},
+                    },
+                    "warmup": {"warmup_url": mock_mofid.warmup_url},
+                    "timing": {"oms_queue_lead_ms": 0.0, "stagger_offset_ms": 45.0, "http_date_sync": True},
+                },
+                index=2,
+            ),
+            normalize_account(
+                {
+                    "id": "acc_farabi_1",
+                    "name": "فارابی ۱",
+                    "broker": "farabi",
+                    "broker_label": "فارابی",
+                    "enabled": True,
+                    "request": {
+                        "order_url": mock_farabi.order_url,
+                        "method": "POST",
+                        "headers": {"Authorization": "Bearer farabi-token-1"},
+                        "payload": {"symbol": "ختوسعه", "price": 8340, "quantity": 3000},
+                    },
+                    "warmup": {"warmup_url": mock_farabi.warmup_url},
+                    "timing": {"oms_queue_lead_ms": 0.0, "stagger_offset_ms": 0.0, "http_date_sync": True},
+                },
+                index=3,
+            ),
+        ]
+
+        target_epoch = open_epoch + 0.030
+        multi = execute_multi_account_burst(
+            base_cfg,
+            accounts,
+            target_epoch=target_epoch,
+            ntp_offset_override=0.0,
+            skip_ntp_sync=True,
+            console=console,
+            seed=99,
+        )
+
+        assert len(multi.reports) == 3
+        assert len(multi.http_date_by_host) == 2, f"Expected 2 deduplicated hosts, got {len(multi.http_date_by_host)}"
+
+        r_m1, r_m2, r_f1 = multi.reports
+        for rep in multi.reports:
+            assert rep.error is None, f"Account {rep.account_name} errored: {rep.error}"
+            assert len(rep.records) == 2
+            assert any(r.status_code == 200 for r in rep.records), (
+                f"Account {rep.account_name} had no accepted order: {[r.status_code for r in rep.records]}"
+            )
+            assert rep.log_path is not None and rep.log_path.exists()
+
+        # Verify Mofid #2 fired ~45ms after Mofid #1 (stagger_offset_ms)
+        stagger_actual_ms = (
+            r_m2.records[0].actual_sent_ntp_epoch - r_m1.records[0].actual_sent_ntp_epoch
+        ) * 1000.0
+        assert 25.0 <= stagger_actual_ms <= 75.0, f"Unexpected stagger delta: {stagger_actual_ms:.1f}ms"
+
+        # Verify Farabi #1 applied ~+350ms HTTP Date shift (fired ~350ms earlier than Mofid #1)
+        assert r_f1.applied_http_date_shift_ms is not None
+        assert 250.0 <= r_f1.applied_http_date_shift_ms <= 450.0, (
+            f"Unexpected Farabi HTTP Date shift: {r_f1.applied_http_date_shift_ms:.1f}ms"
+        )
+        # Because Farabi clock is +350ms ahead, firing ~350ms earlier means req #1 arrives RIGHT AFTER open (HTTP 200!)
+        assert r_f1.records[0].status_code == 200, (
+            f"Expected Farabi req #1 to arrive right after open (200), got {r_f1.records[0].status_code}"
+        )
+
+        return {
+            "direct_probe_offset_ms": round(hd.server_vs_ntp_offset_ms, 2),
+            "direct_probe_error_ms": round(hd.estimated_error_ms or 0.0, 2),
+            "deduplicated_hosts_synced": len(multi.http_date_by_host),
+            "accounts_tested": len(multi.reports),
+            "stagger_actual_ms": round(stagger_actual_ms, 2),
+            "farabi_applied_http_date_shift_ms": round(r_f1.applied_http_date_shift_ms, 2),
+            "all_accounts_accepted": True,
+        }
+
+
 def main() -> None:
     _ensure_utf8()
     console = Console()
 
-    console.print("[bold cyan]1/3 Testing curl_parser.py (bash + cmd + Persian UTF-8)...[/bold cyan]")
+    console.print("[bold cyan]1/4 Testing curl_parser.py (bash + cmd + Persian UTF-8)...[/bold cyan]")
     parser_metrics = test_curl_parser()
     console.print("[green]curl_parser tests PASSED.[/green]")
 
-    console.print("\n[bold cyan]2/3 Testing multi-server NTP sync (clock_sync.py)...[/bold cyan]")
+    console.print("\n[bold cyan]2/4 Testing multi-server NTP sync (clock_sync.py)...[/bold cyan]")
     ntp_result = sync_ntp_offset(timeout_sec=2.0)
     console.print(
         f"NTP servers succeeded: {ntp_result.successful_count}/{len(ntp_result.samples)} | "
         f"median offset: {ntp_result.median_offset_ms:+.3f} ms"
     )
 
-    console.print("\n[bold cyan]3/3 Running End-to-End Mock OMS Verification...[/bold cyan]")
+    console.print("\n[bold cyan]3/4 Running End-to-End Mock OMS Verification...[/bold cyan]")
     e2e_metrics = test_e2e_mock_oms(console)
+    console.print("[green]Single-account E2E PASSED.[/green]")
+
+    console.print("\n[bold cyan]4/4 Testing HTTP Date Edge Sync & Multi-Account / Multi-Broker...[/bold cyan]")
+    multi_metrics = test_http_date_and_multi_account(console)
     console.print("[bold green]ALL END-TO-END TESTS PASSED![/bold green]\n")
 
     summary = {
@@ -246,6 +396,7 @@ def main() -> None:
             "median_offset_ms": round(ntp_result.median_offset_ms, 3),
         },
         "e2e_mock_oms": e2e_metrics,
+        "http_date_and_multi_account": multi_metrics,
     }
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 

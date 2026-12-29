@@ -27,6 +27,7 @@ class ClassifiedLogEntry:
     response_body: str
     classification: str
     network_rtt_ms: float | None = None
+    server_processing_ms: float | None = None
 
 
 @dataclass(slots=True)
@@ -229,6 +230,8 @@ def analyze_log_file(
         rtt_ms = float(row.get("rtt_ms", 0.0))
         raw_net_rtt = row.get("network_rtt_ms")
         net_rtt_ms = float(raw_net_rtt) if raw_net_rtt is not None and float(raw_net_rtt) > 0.0 else None
+        raw_srv_proc = row.get("server_processing_ms")
+        srv_proc_ms = float(raw_srv_proc) if raw_srv_proc is not None and float(raw_srv_proc) >= 0.0 else None
         est_arrival = (
             float(row["estimated_arrival_ntp_epoch"])
             if row.get("estimated_arrival_ntp_epoch") is not None
@@ -250,6 +253,7 @@ def analyze_log_file(
                 response_body=body,
                 classification=classification,
                 network_rtt_ms=net_rtt_ms,
+                server_processing_ms=srv_proc_ms,
             )
         )
 
@@ -329,7 +333,22 @@ def analyze_log_file(
         )
 
     if first_accepted is not None and last_too_early is None:
-        est_open = first_accepted.estimated_arrival_ntp_epoch - 0.150
+        srv_proc = first_accepted.server_processing_ms or 0.0
+        if srv_proc >= 300.0:
+            step_earlier_ms = min(max(150.0, srv_proc * 0.45), 600.0)
+            note_text = (
+                f"All valid requests were already accepted (no pre-open boundary observed) "
+                f"with heavy broker queue delay ({srv_proc:.0f} ms). "
+                f"Recommended shifting earlier by ~{step_earlier_ms:.0f} ms (or increasing oms_queue_lead_ms) "
+                f"to find the exact open edge."
+            )
+        else:
+            step_earlier_ms = 150.0
+            note_text = (
+                "All valid requests were already accepted (no pre-open boundary observed). "
+                "Recommended shifting target earlier by ~150 ms to find the exact open edge."
+            )
+        est_open = first_accepted.estimated_arrival_ntp_epoch - (step_earlier_ms / 1000.0)
         nominal_epoch = _parse_nominal_open_on_same_day(nominal_open_time, est_open)
         oms_offset_ms = (nominal_epoch - est_open) * 1000.0
         rec_target_epoch = est_open - one_way_sec + buffer_sec
@@ -349,10 +368,7 @@ def analyze_log_file(
             safety_buffer_ms=buffer_ms,
             recommended_target_epoch=rec_target_epoch,
             recommended_target_ms=format_epoch_hms(rec_target_epoch),
-            notes=(
-                "All valid requests were already accepted (no pre-open boundary observed). "
-                "Recommended shifting target earlier by ~150 ms to find the exact open edge."
-            ),
+            notes=note_text,
             network_rtt_ms=effective_net_rtt_ms,
         )
 
