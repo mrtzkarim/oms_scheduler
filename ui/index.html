@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>زمان‌بند سفارش چندکارگزاری | OMS</title>
+  <title>زمان‌بند سفارش بورس</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2310b981'/><path d='M16 7v9l6 3' stroke='white' stroke-width='3' stroke-linecap='round' fill='none'/></svg>" />
   <style>
     @font-face {
       font-family: "Vazirmatn";
@@ -14,39 +15,35 @@
     }
 
     :root {
-      --bg: #0c111b;
-      --surface: #131a29;
-      --surface-soft: #0f1623;
-      --surface-hover: #182236;
-      --border: #222d42;
-      --text: #edf2fa;
-      --muted: #8a99b5;
+      --bg: #0b0f18;
+      --surface: #121826;
+      --surface-soft: #0e1420;
+      --border: #1e283b;
+      --text: #eef3fb;
+      --muted: #8494b2;
       --accent: #3b82f6;
       --accent-hover: #2563eb;
-      --accent-soft: rgba(59, 130, 246, 0.14);
+      --accent-soft: rgba(59, 130, 246, 0.13);
       --green: #10b981;
       --green-hover: #059669;
-      --green-soft: rgba(16, 185, 129, 0.13);
+      --green-soft: rgba(16, 185, 129, 0.12);
       --amber: #f59e0b;
       --amber-soft: rgba(245, 158, 11, 0.13);
       --red: #ef4444;
       --red-soft: rgba(239, 68, 68, 0.14);
-      --purple: #8b5cf6;
-      --purple-soft: rgba(139, 92, 246, 0.14);
       --radius: 14px;
     }
 
     [data-theme="light"] {
-      --bg: #f5f7fb;
+      --bg: #f6f8fb;
       --surface: #ffffff;
       --surface-soft: #f8fafc;
-      --surface-hover: #f1f5f9;
-      --border: #e2e8f0;
+      --border: #e5eaf2;
       --text: #0f172a;
       --muted: #64748b;
       --accent: #2563eb;
       --accent-hover: #1d4ed8;
-      --accent-soft: rgba(37, 99, 235, 0.1);
+      --accent-soft: rgba(37, 99, 235, 0.09);
       --green: #059669;
       --green-hover: #047857;
       --green-soft: rgba(5, 150, 105, 0.1);
@@ -54,8 +51,6 @@
       --amber-soft: rgba(217, 119, 6, 0.1);
       --red: #dc2626;
       --red-soft: rgba(220, 38, 38, 0.1);
-      --purple: #7c3aed;
-      --purple-soft: rgba(124, 58, 237, 0.1);
     }
 
     * { box-sizing: border-box; }
@@ -70,84 +65,60 @@
       -webkit-font-smoothing: antialiased;
     }
 
-    button, input, select, textarea {
-      font-family: "Vazirmatn", Tahoma, sans-serif;
-    }
+    button, input, select, textarea { font-family: "Vazirmatn", Tahoma, sans-serif; }
 
-    .ltr {
-      direction: ltr;
-      unicode-bidi: isolate;
-      font-variant-numeric: tabular-nums;
-    }
-
+    .ltr { direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
     .mono {
       font-family: Consolas, "Cascadia Code", monospace;
       direction: ltr;
       unicode-bidi: isolate;
       font-variant-numeric: tabular-nums;
     }
-
     .hidden { display: none !important; }
 
-    /* Layout */
+    /* Calm Centered Shell */
     .shell {
-      max-width: 820px;
+      max-width: 640px;
       margin: 0 auto;
-      padding: 20px 16px 64px;
+      padding: 24px 16px 60px;
     }
 
-    /* Header */
+    /* Slim Header */
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      margin-bottom: 20px;
+      margin-bottom: 22px;
     }
 
-    .title-wrap {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
+    .title-wrap { display: flex; align-items: center; gap: 10px; }
     .dot {
-      width: 10px;
-      height: 10px;
+      width: 9px;
+      height: 9px;
       border-radius: 50%;
       background: var(--muted);
       flex-shrink: 0;
     }
-    .dot.ok { background: var(--green); box-shadow: 0 0 10px var(--green); }
-    .dot.run { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.run { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
     .dot.warn { background: var(--amber); }
 
-    .header h1 {
-      margin: 0;
-      font-size: 17px;
-      font-weight: 700;
-      letter-spacing: -0.2px;
-    }
+    .header h1 { margin: 0; font-size: 16.5px; font-weight: 700; }
 
-    .header-meta {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
+    .header-meta { display: flex; align-items: center; gap: 8px; }
     .clock {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 700;
-      color: var(--text);
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 5px 12px;
+      padding: 5px 11px;
     }
 
     .icon-btn {
-      width: 36px;
-      height: 36px;
+      width: 34px;
+      height: 34px;
       border-radius: 10px;
       border: 1px solid var(--border);
       background: var(--surface);
@@ -155,8 +126,7 @@
       cursor: pointer;
       display: grid;
       place-items: center;
-      font-size: 15px;
-      transition: color 0.15s, border-color 0.15s;
+      font-size: 14px;
     }
     .icon-btn:hover { color: var(--text); border-color: var(--muted); }
 
@@ -175,26 +145,25 @@
       justify-content: space-between;
       gap: 10px;
       margin-bottom: 14px;
-      flex-wrap: wrap;
     }
 
     .step-label {
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 15px;
+      font-size: 14.5px;
       font-weight: 700;
     }
 
     .step-num {
-      width: 24px;
-      height: 24px;
+      width: 22px;
+      height: 22px;
       border-radius: 7px;
       background: var(--surface-soft);
       border: 1px solid var(--border);
       display: grid;
       place-items: center;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 700;
       color: var(--muted);
     }
@@ -202,10 +171,9 @@
     .pill {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 600;
-      padding: 3px 9px;
+      padding: 2px 8px;
       border-radius: 999px;
       background: var(--surface-soft);
       color: var(--muted);
@@ -215,63 +183,6 @@
     .pill.warn { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
     .pill.err { background: var(--red-soft); color: var(--red); border-color: transparent; }
     .pill.accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
-    .pill.purple { background: var(--purple-soft); color: var(--purple); border-color: transparent; }
-
-    /* Inputs */
-    .hint {
-      font-size: 12px;
-      color: var(--muted);
-      margin: 0 0 10px;
-    }
-
-    input[type="text"],
-    input[type="number"],
-    select,
-    textarea {
-      width: 100%;
-      background: var(--surface-soft);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 9px 12px;
-      font-size: 13px;
-      outline: none;
-      transition: border-color 0.15s;
-    }
-
-    input:focus, select:focus, textarea:focus {
-      border-color: var(--accent);
-    }
-
-    textarea {
-      resize: vertical;
-      min-height: 80px;
-      font-size: 12px;
-    }
-
-    .grid-2 {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
-    }
-
-    .grid-3 {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 10px;
-    }
-
-    @media (max-width: 600px) {
-      .grid-2, .grid-3 { grid-template-columns: 1fr; }
-    }
-
-    .field label {
-      display: block;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--muted);
-      margin-bottom: 4px;
-    }
 
     /* Buttons */
     .btn {
@@ -281,26 +192,19 @@
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
-      transition: background 0.15s, opacity 0.15s, border-color 0.15s;
       color: #fff;
       background: var(--accent);
       white-space: nowrap;
+      transition: background 0.15s, opacity 0.15s;
     }
     .btn:hover:not(:disabled) { background: var(--accent-hover); }
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-
-    .btn-sm {
-      padding: 5px 10px;
-      font-size: 12px;
-      border-radius: 8px;
-    }
-
+    .btn-sm { padding: 5px 11px; font-size: 12px; border-radius: 8px; }
+    .btn-big { padding: 13px 18px; font-size: 14px; }
     .btn-green { background: var(--green); }
     .btn-green:hover:not(:disabled) { background: var(--green-hover); }
-
     .btn-red { background: var(--red); }
     .btn-red:hover:not(:disabled) { background: #dc2626; }
-
     .btn-ghost {
       background: transparent;
       border-color: var(--border);
@@ -308,325 +212,239 @@
     }
     .btn-ghost:hover:not(:disabled) { background: var(--surface-soft); }
 
-    .btn-danger-ghost {
-      background: transparent;
-      border-color: transparent;
-      color: var(--red);
-    }
-    .btn-danger-ghost:hover:not(:disabled) { background: var(--red-soft); }
-
     .btn-link {
       background: none;
       border: none;
       color: var(--accent);
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      padding: 2px 6px;
+      padding: 2px 4px;
     }
     .btn-link:hover { text-decoration: underline; }
-
-    .btn-big {
-      padding: 13px 18px;
-      font-size: 14.5px;
-    }
+    .btn-link.danger { color: var(--red); }
 
     .row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: wrap;
     }
 
-    /* Filter Tabs */
+    /* Inputs */
+    input[type="text"], input[type="number"], select, textarea {
+      width: 100%;
+      background: var(--surface-soft);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    textarea { resize: vertical; min-height: 78px; font-size: 12px; }
+
+    .field label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 520px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+    /* Minimal Account Rows */
     .filter-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
       flex-wrap: wrap;
     }
-
-    .filter-pills {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-
+    .filter-pills { display: flex; gap: 6px; flex-wrap: wrap; }
     .filter-btn {
-      background: var(--surface-soft);
+      background: transparent;
       color: var(--muted);
       border: 1px solid var(--border);
       border-radius: 999px;
-      padding: 4px 11px;
-      font-size: 12px;
+      padding: 3px 10px;
+      font-size: 11.5px;
       font-weight: 600;
       cursor: pointer;
-      transition: all 0.15s;
     }
     .filter-btn.active {
       background: var(--accent-soft);
       color: var(--accent);
-      border-color: var(--accent);
+      border-color: transparent;
     }
 
-    /* Account Cards */
-    .account-list {
-      display: flex;
-      flex-direction: column;
-      gap: 9px;
-    }
+    .account-list { display: flex; flex-direction: column; gap: 8px; }
 
-    .acc-card {
+    .acc-row {
       background: var(--surface-soft);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 12px 14px;
+      padding: 11px 13px;
       display: flex;
-      align-items: flex-start;
-      gap: 12px;
-      transition: border-color 0.15s, background 0.15s, opacity 0.15s;
+      align-items: center;
+      gap: 11px;
+      transition: border-color 0.15s, opacity 0.15s;
     }
-    .acc-card.checked {
-      border-color: rgba(16, 185, 129, 0.45);
-      background: linear-gradient(135deg, var(--surface-soft), rgba(16, 185, 129, 0.04));
-    }
-    .acc-card.unchecked {
-      opacity: 0.62;
-    }
-    .acc-card:hover {
-      border-color: var(--accent);
-    }
+    .acc-row.checked { border-color: rgba(16, 185, 129, 0.38); }
+    .acc-row.unchecked { opacity: 0.55; }
 
     .acc-check {
-      width: 20px;
-      height: 20px;
-      margin-top: 3px;
+      width: 19px;
+      height: 19px;
       accent-color: var(--green);
       cursor: pointer;
       flex-shrink: 0;
     }
 
-    .acc-main {
-      flex: 1;
-      min-width: 0;
-    }
-
-    .acc-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-      margin-bottom: 5px;
-    }
-
-    .acc-title {
+    .acc-body { flex: 1; min-width: 0; }
+    .acc-line-1 {
       display: flex;
       align-items: center;
       gap: 7px;
       flex-wrap: wrap;
     }
-
-    .acc-name {
-      font-size: 14px;
+    .acc-name { font-size: 13.5px; font-weight: 700; }
+    .broker-dot {
+      font-size: 10.5px;
       font-weight: 700;
-      color: var(--text);
-    }
-
-    .broker-tag {
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 8px;
+      padding: 1px 7px;
       border-radius: 6px;
       color: #fff;
     }
-
-    .acc-meta {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
+    .acc-line-2 {
       font-size: 12px;
       color: var(--muted);
+      margin-top: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
-    .acc-actions {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex-shrink: 0;
-    }
-
-    .empty-accounts {
+    .empty-box {
       text-align: center;
-      padding: 26px 16px;
+      padding: 24px 14px;
       border: 1px dashed var(--border);
       border-radius: 12px;
       color: var(--muted);
       font-size: 13px;
     }
 
-    /* Target Time Row */
+    /* Target Time & Primary Action */
     .target-row {
       display: flex;
-      gap: 10px;
+      gap: 8px;
       align-items: flex-end;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
-    .target-row .field { flex: 1; margin: 0; }
-
+    .target-row .field { flex: 1; }
     .target-input {
       font-size: 22px !important;
       font-weight: 700;
       text-align: center;
       letter-spacing: 1px;
-      padding: 10px 12px !important;
+      padding: 9px 12px !important;
     }
 
+    .meta-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+
+    .actions-main {
+      display: grid;
+      grid-template-columns: 1.6fr 1fr;
+      gap: 10px;
+    }
+    @media (max-width: 480px) { .actions-main { grid-template-columns: 1fr; } }
+
+    /* Compact Info Strip */
+    .info-box {
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .bench-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Active Countdown */
+    .countdown-box { text-align: center; padding: 10px 4px 4px; }
+    .countdown-num {
+      font-size: 44px;
+      font-weight: 800;
+      color: var(--accent);
+      letter-spacing: 1px;
+      line-height: 1.2;
+      margin: 6px 0 6px;
+    }
+    .countdown-status { font-size: 12.5px; color: var(--muted); margin-bottom: 14px; }
+    .live-acc-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 10px 0 14px;
+      text-align: right;
+    }
+    .live-acc-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 11px;
+      font-size: 12px;
+    }
+
+    /* Checkboxes inside Advanced */
     .check-row {
       display: flex;
       align-items: center;
       gap: 8px;
       cursor: pointer;
-      margin: 7px 0;
-      font-size: 13px;
-      color: var(--text);
-    }
-    .check-row input[type="checkbox"] {
-      width: 16px;
-      height: 16px;
-      accent-color: var(--accent);
-      flex-shrink: 0;
-    }
-    .check-sub {
-      color: var(--muted);
-      font-size: 11.5px;
-    }
-
-    .actions-main {
-      display: grid;
-      grid-template-columns: 1.5fr 1fr;
-      gap: 10px;
-      margin-top: 14px;
-    }
-    @media (max-width: 520px) {
-      .actions-main { grid-template-columns: 1fr; }
-    }
-
-    /* Inline Info / Benchmark Box */
-    .inline-info {
       font-size: 12.5px;
-      color: var(--muted);
-      background: var(--surface-soft);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
-      margin-top: 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
+      margin: 6px 0;
     }
+    .check-row input { width: 16px; height: 16px; accent-color: var(--accent); flex-shrink: 0; }
 
-    .bench-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-      padding-top: 6px;
-      border-top: 1px solid var(--border);
-    }
-    .bench-row:first-child {
-      padding-top: 0;
-      border-top: none;
-    }
-
-    /* Countdown Active State */
-    .countdown-box {
-      text-align: center;
-      padding: 14px 8px 6px;
-    }
-
-    .countdown-num {
-      font-size: 46px;
-      font-weight: 800;
-      color: var(--accent);
-      letter-spacing: 1px;
-      line-height: 1.2;
-      margin: 6px 0 8px;
-    }
-
-    .countdown-status {
-      font-size: 13px;
-      color: var(--muted);
-      margin-bottom: 14px;
-    }
-
-    .live-acc-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 8px;
-      text-align: right;
-      margin: 12px 0 16px;
-    }
-
-    .live-acc-item {
-      background: var(--surface-soft);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 10px;
-      font-size: 12px;
-    }
-
-    .event-log {
-      text-align: right;
-      background: var(--surface-soft);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 10px;
-      max-height: 140px;
-      overflow-y: auto;
-      font-size: 11.5px;
-      color: var(--muted);
-      margin-top: 12px;
-    }
-    .event-log div { margin-bottom: 3px; }
-
-    /* Result Tabs */
-    .result-acc-cards {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 8px;
-      margin-bottom: 12px;
-    }
-
-    .res-acc-tab {
-      background: var(--surface-soft);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 9px 11px;
-      cursor: pointer;
-      text-align: right;
-      transition: border-color 0.15s;
-    }
-    .res-acc-tab.active {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-
-    /* Collapsible */
+    /* Quiet Collapsible */
     details.subtle {
       margin-top: 14px;
       border-top: 1px solid var(--border);
-      padding-top: 12px;
+      padding-top: 11px;
     }
     details.subtle summary {
       cursor: pointer;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 600;
       color: var(--muted);
       list-style: none;
@@ -636,75 +454,71 @@
       user-select: none;
     }
     details.subtle summary::-webkit-details-marker { display: none; }
-    details.subtle summary::after { content: "▾"; font-size: 13px; }
+    details.subtle summary::after { content: "▾"; font-size: 12px; }
     details.subtle[open] summary::after { content: "▴"; }
-    .details-body { margin-top: 14px; }
+    .details-body { margin-top: 12px; }
 
-    /* Table */
-    .table-wrap {
-      overflow-x: auto;
+    /* Result Tabs & Table */
+    .res-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .res-tab {
+      background: var(--surface-soft);
       border: 1px solid var(--border);
-      border-radius: 10px;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
+      border-radius: 9px;
+      padding: 6px 10px;
       font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text);
     }
+    .res-tab.active { border-color: var(--accent); background: var(--accent-soft); }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
     th, td {
-      padding: 8px 10px;
+      padding: 7px 9px;
       border-bottom: 1px solid var(--border);
       text-align: right;
       white-space: nowrap;
     }
     th { background: var(--surface-soft); color: var(--muted); font-weight: 600; }
     tr:last-child td { border-bottom: none; }
-    .clip { max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+    .clip { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 
     /* Modal */
     .modal-bg {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.68);
+      background: rgba(0, 0, 0, 0.65);
       display: grid;
       place-items: center;
       z-index: 90;
       padding: 16px;
       overflow-y: auto;
     }
-
     .modal {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      max-width: 600px;
+      max-width: 500px;
       width: 100%;
       padding: 20px;
       max-height: 90vh;
       overflow-y: auto;
     }
-
-    .modal h3 { margin: 0 0 12px; font-size: 16px; }
+    .modal h3 { margin: 0; font-size: 15.5px; }
     .modal-box {
       background: var(--surface-soft);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 10px 12px;
       font-size: 12.5px;
-      margin-bottom: 14px;
-      max-height: 320px;
+      margin: 12px 0 16px;
+      max-height: 280px;
       overflow-y: auto;
     }
-
-    .section-sep {
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--accent);
-      margin: 14px 0 8px;
-      padding-bottom: 4px;
-      border-bottom: 1px solid var(--border);
-    }
+    .hint-sm { font-size: 11.5px; color: var(--muted); margin: 4px 0 0; }
 
     /* Toast */
     .toasts {
@@ -716,14 +530,13 @@
       flex-direction: column;
       gap: 8px;
     }
-
     .toast {
       background: var(--surface);
       border: 1px solid var(--border);
       border-right: 3px solid var(--accent);
       border-radius: 10px;
-      padding: 10px 14px;
-      font-size: 13px;
+      padding: 9px 13px;
+      font-size: 12.5px;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
     }
     .toast.ok { border-right-color: var(--green); }
@@ -733,166 +546,134 @@
 </head>
 <body>
   <div class="shell">
-    <!-- Header -->
+    <!-- Minimal Header -->
     <header class="header">
       <div class="title-wrap">
         <span id="statusDot" class="dot"></span>
-        <h1>زمان‌بند سفارش بورس (چنداکانت و چندکارگزاری)</h1>
+        <h1>زمان‌بند سفارش بورس</h1>
       </div>
       <div class="header-meta">
         <div id="liveClock" class="clock mono">--:--:--.---</div>
-        <button id="themeBtn" class="icon-btn" type="button" title="تغییر تم روشن / تیره">◐</button>
+        <button id="themeBtn" class="icon-btn" type="button" title="تغییر تم">◐</button>
       </div>
     </header>
 
-    <!-- STEP 1: MULTI-ACCOUNT / MULTI-BROKER MANAGER -->
+    <!-- STEP 1: ACCOUNTS -->
     <section class="card">
       <div class="card-head">
         <div class="step-label">
           <span class="step-num">۱</span>
-          <span>اکانت‌ها و کارگزاری‌ها</span>
-          <span id="selectedCountPill" class="pill ok">۰ اکانت انتخاب‌شده</span>
+          <span>اکانت‌ها</span>
+          <span id="selectedCountPill" class="pill ok">۰ انتخاب</span>
         </div>
-        <div class="row" style="gap: 6px;">
-          <button class="btn btn-sm" type="button" onclick="openAccountModal(null)">+ افزودن اکانت جدید</button>
-        </div>
+        <button class="btn btn-sm" type="button" onclick="openAccountModal(null)">+ افزودن اکانت</button>
       </div>
 
-      <!-- Broker Filter & Quick Select Bar -->
       <div id="accountsToolbar" class="filter-bar hidden">
         <div id="brokerFilterPills" class="filter-pills"></div>
-        <div class="row" style="gap: 4px;">
+        <div id="selectAllWrap" class="row" style="gap: 6px;">
           <button class="btn-link" type="button" onclick="toggleAllAccounts(true)">انتخاب همه</button>
-          <span style="color: var(--border);">|</span>
-          <button class="btn-link" type="button" onclick="toggleAllAccounts(false)">لغو انتخاب همه</button>
+          <button class="btn-link" type="button" onclick="toggleAllAccounts(false)">لغو همه</button>
         </div>
       </div>
 
-      <!-- Accounts List -->
       <div id="accountsList" class="account-list"></div>
     </section>
 
-    <!-- STEP 2: TARGET TIME, HTTP DATE SYNC & EXECUTION -->
+    <!-- STEP 2: TARGET & RUN -->
     <section class="card">
       <div class="card-head">
         <div class="step-label">
           <span class="step-num">۲</span>
-          <span>ساعت هدف، همگام‌سازی و ارسال سرخطی</span>
+          <span>ساعت هدف و ارسال</span>
         </div>
-        <button id="pingBtn" class="btn-link" type="button" onclick="runBenchmark()">تست ساعت، پینگ و Date کارگزاری‌ها</button>
+        <button id="pingBtn" class="btn-link" type="button" onclick="runBenchmark()">تست ساعت و پینگ</button>
       </div>
 
       <!-- Idle View -->
       <div id="idleRunView">
         <div class="target-row">
           <div class="field">
-            <label id="targetTimeLabel" for="targetTimeInput">ساعت رسیدن هدف به سرور (ساعت:دقیقه:ثانیه.میلی‌ثانیه)</label>
+            <label for="targetTimeInput">ساعت رسیدن سفارش به کارگزاری</label>
             <input id="targetTimeInput" type="text" class="mono target-input" placeholder="08:45:00.005" />
           </div>
-          <button class="btn btn-ghost" style="height: 52px;" type="button" onclick="saveTimingSettings()">ذخیره</button>
+          <button class="btn btn-ghost" style="height: 49px;" type="button" onclick="saveTargetOnly()">ذخیره</button>
         </div>
 
-        <label class="check-row">
-          <input id="dynamicRttInput" type="checkbox" onchange="updateTargetLabel(); saveTimingSettings();" />
-          <span>
-            <strong>جبران زنده پینگ (RTT/2)</strong>
-            <span class="check-sub">— ارسال خودکار به اندازه نصف پینگ لحظه‌ای زودتر برای رسیدن دقیق</span>
-          </span>
-        </label>
+        <div id="activeSettingsStrip" class="meta-strip"></div>
 
-        <label class="check-row">
-          <input id="httpDateSyncInput" type="checkbox" onchange="saveTimingSettings();" />
-          <span>
-            <strong>همگام‌سازی مستقیم با ساعت سرور کارگزاری (HTTP Date Edge Sync)</strong>
-            <span class="check-sub">— کشف اختلاف ساعت هر کارگزاری از روی تغییر ثانیه هدر Date پیش از شلیک</span>
-          </span>
-        </label>
-
-        <div class="row" style="margin: 8px 0 4px; align-items: center; gap: 8px; justify-content: flex-start;">
-          <label for="omsQueueLeadInput" style="font-size: 12.5px; color: var(--muted); white-space: nowrap;">جبران پیش‌فرض صف کارگزاری (ms):</label>
-          <input id="omsQueueLeadInput" type="number" step="10" min="0" max="5000" class="ltr" style="width: 100px;" placeholder="0" onchange="saveTimingSettings()" />
-          <span class="check-sub">قابل تنظیم جداگانه برای هر اکانت (مثلاً 550ms مفید، 100ms فارابی)</span>
-        </div>
-
-        <div id="pingSummaryBar" class="inline-info hidden"></div>
+        <div id="pingSummaryBar" class="info-box hidden"></div>
 
         <div class="actions-main">
           <button id="liveRunBtn" class="btn btn-green btn-big" type="button" onclick="openLiveConfirm()">
-            شروع و ارسال برای اکانت‌های تیک‌خورده
+            شروع و ارسال سرخطی
           </button>
           <button id="mockRunBtn" class="btn btn-ghost btn-big" type="button" onclick="startMockRun()">
-            تست آزمایشی (بی‌خطر)
+            تست آزمایشی
           </button>
         </div>
       </div>
 
       <!-- Active Running View -->
       <div id="runningView" class="countdown-box hidden">
-        <div id="runningModeTag" class="pill ok" style="margin-bottom: 6px;">در حال اجرا</div>
+        <div id="runningModeTag" class="pill ok" style="margin-bottom: 4px;">در حال اجرا</div>
         <div id="countdownDigits" class="countdown-num mono">--:--.---</div>
         <div id="countdownStageText" class="countdown-status">در حال آماده‌سازی...</div>
-
-        <div id="liveAccountsGrid" class="live-acc-grid hidden"></div>
-
-        <button class="btn btn-red btn-big" type="button" onclick="cancelJob()" style="min-width: 180px;">
+        <div id="liveAccountsList" class="live-acc-list hidden"></div>
+        <button class="btn btn-red btn-big" type="button" onclick="cancelJob()" style="min-width: 160px;">
           لغو فوری
         </button>
-
-        <div id="liveEventLog" class="event-log hidden"></div>
       </div>
 
-      <!-- Global Advanced Settings -->
-      <details class="subtle">
-        <summary>تنظیمات پیش‌فرض سراسری (Warmup، تعداد ارسال، فاصله، کلاینت HTTP)</summary>
+      <!-- Advanced Settings Drawer -->
+      <details id="advancedDetails" class="subtle">
+        <summary>تنظیمات پیشرفته (همگام‌سازی ساعت، جبران صف، فاصله ارسال)</summary>
         <div class="details-body">
-          <div class="grid-2" style="margin-bottom: 10px;">
+          <label class="check-row">
+            <input id="dynamicRttInput" type="checkbox" />
+            <span>جبران خودکار پینگ (RTT/2)</span>
+          </label>
+          <label class="check-row">
+            <input id="httpDateSyncInput" type="checkbox" />
+            <span>همگام‌سازی مستقیم با ساعت سرور کارگزاری (HTTP Date Edge Sync)</span>
+          </label>
+          <label class="check-row" style="margin-bottom: 12px;">
+            <input id="stopOnSuccessInput" type="checkbox" />
+            <span>توقف خودکار هر اکانت پس از ثبت موفق</span>
+          </label>
+
+          <div class="grid-2" style="margin-bottom: 12px;">
             <div class="field">
-              <label for="burstCountInput">تعداد ارسال متوالی پیش‌فرض</label>
+              <label for="omsQueueLeadInput">جبران صف کارگزاری پیش‌فرض (ms)</label>
+              <input id="omsQueueLeadInput" type="number" step="10" min="0" max="5000" class="ltr" />
+            </div>
+            <div class="field">
+              <label for="burstCountInput">تعداد ارسال متوالی</label>
               <input id="burstCountInput" type="number" min="1" max="30" class="ltr" />
             </div>
             <div class="field">
-              <label for="warmupLeadInput">پیش‌گرمایش قبل از هدف (ثانیه)</label>
-              <input id="warmupLeadInput" type="number" step="0.5" min="0" max="600" class="ltr" />
-            </div>
-            <div class="field">
-              <label for="minGapInput">حداقل فاصله پیش‌فرض (ms)</label>
+              <label for="minGapInput">حداقل فاصله (ms)</label>
               <input id="minGapInput" type="number" step="10" min="0" class="ltr" />
             </div>
             <div class="field">
-              <label for="maxGapInput">حداکثر فاصله پیش‌فرض (ms)</label>
+              <label for="maxGapInput">حداکثر فاصله (ms)</label>
               <input id="maxGapInput" type="number" step="10" min="0" class="ltr" />
+            </div>
+            <div class="field">
+              <label for="warmupLeadInput">پیش‌گرمایش قبل هدف (ثانیه)</label>
+              <input id="warmupLeadInput" type="number" step="0.5" min="0" max="600" class="ltr" />
             </div>
             <div class="field">
               <label for="backendSelect">کلاینت HTTP</label>
               <select id="backendSelect" class="ltr">
-                <option value="curl_cffi">curl_cffi (Chrome TLS)</option>
+                <option value="curl_cffi">curl_cffi (Chrome)</option>
                 <option value="httpx">httpx (HTTP/2)</option>
               </select>
             </div>
-            <div class="field">
-              <label for="dispatchModeSelect">حالت ارسال Burst</label>
-              <select id="dispatchModeSelect" class="ltr">
-                <option value="paced">paced (موازی زمان‌بندی‌شده)</option>
-                <option value="sequential">sequential (پشت‌سرهم)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="httpDateMaxOffsetInput">سقف مجاز اختلاف HTTP Date (ms)</label>
-              <input id="httpDateMaxOffsetInput" type="number" step="50" min="50" max="10000" class="ltr" />
-            </div>
-            <div class="field">
-              <label for="safetyBufferInput">حاشیه کالیبراسیون (ms)</label>
-              <input id="safetyBufferInput" type="number" step="1" class="ltr" />
-            </div>
           </div>
 
-          <label class="check-row" style="margin-bottom: 10px;">
-            <input id="stopOnSuccessInput" type="checkbox" />
-            <span>توقف خودکار هر اکانت پس از ثبت موفق سفارش (پیشنهادی)</span>
-          </label>
-
           <div class="row" style="justify-content: flex-end;">
-            <button class="btn" type="button" onclick="saveAdvancedAll()">ذخیره تنظیمات سراسری</button>
+            <button class="btn btn-sm" type="button" onclick="saveAdvancedAll()">ذخیره تنظیمات</button>
           </div>
         </div>
       </details>
@@ -908,10 +689,9 @@
         <span id="resultLogName" class="pill mono"></span>
       </div>
 
-      <!-- Multi-Account Summary Tabs -->
-      <div id="resultAccountsBar" class="result-acc-cards hidden"></div>
+      <div id="resultAccountsBar" class="res-tabs hidden"></div>
 
-      <div id="resultCalBar" class="inline-info hidden" style="margin-bottom: 12px;">
+      <div id="resultCalBar" class="info-box hidden">
         <div class="row">
           <div id="resultCalText"></div>
           <button id="applyInlineBtn" class="btn btn-green btn-sm hidden" type="button" onclick="applyRecommended(lastInlineTarget)">
@@ -925,9 +705,9 @@
           <thead>
             <tr>
               <th>#</th>
-              <th>ارسال (NTP)</th>
+              <th>ارسال</th>
               <th>خطا (ms)</th>
-              <th>پینگ (ms)</th>
+              <th>پینگ</th>
               <th>کد</th>
               <th>پاسخ سرور</th>
             </tr>
@@ -937,22 +717,22 @@
       </div>
     </section>
 
-    <!-- LOG HISTORY & CALIBRATION -->
-    <section class="card" style="padding: 14px 20px;">
+    <!-- QUIET LOG HISTORY -->
+    <section class="card" style="padding: 13px 20px;">
       <details class="subtle" style="margin: 0; border: none; padding: 0;" ontoggle="if(this.open) loadLogs()">
-        <summary>تحلیل لاگ‌های قبلی و کالیبراسیون دقیق</summary>
+        <summary>لاگ‌های قبلی و کالیبراسیون</summary>
         <div class="details-body">
           <div class="row" style="margin-bottom: 10px;">
             <select id="logSelect" class="ltr" style="flex: 1;"></select>
-            <button class="btn" type="button" onclick="analyzeSelectedLog()">تحلیل لاگ</button>
+            <button class="btn btn-sm" type="button" onclick="analyzeSelectedLog()">تحلیل</button>
           </div>
 
           <div id="calOutputBox" class="hidden">
-            <div class="inline-info" style="margin-bottom: 10px;">
+            <div class="info-box">
               <div class="row">
                 <div id="calOutputText"></div>
                 <button id="applyCalBtn" class="btn btn-green btn-sm hidden" type="button" onclick="applyRecommended(lastCalTarget)">
-                  اعمال ساعت پیشنهادی
+                  اعمال ساعت
                 </button>
               </div>
             </div>
@@ -980,106 +760,112 @@
   <!-- ADD / EDIT ACCOUNT MODAL -->
   <div id="accountModal" class="modal-bg hidden">
     <div class="modal">
-      <div class="row" style="margin-bottom: 12px;">
-        <h3 id="accModalTitle" style="margin: 0;">افزودن اکانت جدید</h3>
-        <button class="icon-btn" style="width: 30px; height: 30px;" type="button" onclick="closeAccountModal()">✕</button>
+      <div class="row" style="margin-bottom: 14px;">
+        <h3 id="accModalTitle">افزودن اکانت</h3>
+        <button class="icon-btn" style="width: 28px; height: 28px;" type="button" onclick="closeAccountModal()">✕</button>
       </div>
 
       <input type="hidden" id="accEditId" />
 
       <div class="grid-2" style="margin-bottom: 10px;">
         <div class="field">
-          <label for="accNameInput">نام اکانت (برای تشخیص راحت)</label>
-          <input id="accNameInput" type="text" placeholder="مثلاً: مفید - مرتضی یا فارابی - اکانت ۲" />
+          <label for="accNameInput">نام اکانت (اختیاری)</label>
+          <input id="accNameInput" type="text" placeholder="مثلاً: مفید - مرتضی" />
         </div>
         <div class="field">
           <label for="accBrokerSelect">کارگزاری</label>
           <select id="accBrokerSelect" onchange="onBrokerSelectChange()">
-            <option value="auto">تشخیص خودکار از آدرس cURL</option>
+            <option value="auto">تشخیص خودکار از cURL</option>
           </select>
         </div>
       </div>
 
       <div id="customBrokerLabelWrap" class="field hidden" style="margin-bottom: 10px;">
-        <label for="accCustomBrokerInput">نام کارگزاری دلخواه</label>
-        <input id="accCustomBrokerInput" type="text" placeholder="مثلاً: کارگزاری بانک ملت" />
+        <label for="accCustomBrokerInput">نام کارگزاری</label>
+        <input id="accCustomBrokerInput" type="text" placeholder="مثلاً: کارگزاری ملت" />
       </div>
 
       <div class="field" style="margin-bottom: 10px;">
-        <label id="accCurlLabel" for="accCurlInput">دستور Copy as cURL از Chrome (F12 → Network → راست‌کلیک روی درخواست سفارش)</label>
-        <textarea id="accCurlInput" class="mono" placeholder="curl 'https://api-mts.orbis.easytrader.ir/core/api/v2/order' -H 'Authorization: Bearer ...' --data-raw '{...}'"></textarea>
+        <label id="accCurlLabel" for="accCurlInput">کد Copy as cURL سفارش</label>
+        <textarea id="accCurlInput" class="mono" placeholder="curl 'https://...' -H 'Authorization: ...' --data-raw '{...}'"></textarea>
+        <div id="accCurlHint" class="hint-sm">در Chrome کلید F12 ← تب Network ← راست‌کلیک روی درخواست سفارش ← Copy as cURL</div>
       </div>
 
-      <div id="accEditOrderSection" class="hidden">
-        <div class="section-sep">ویرایش سریع سفارش (قیمت، تعداد، نماد)</div>
-        <div id="accPayloadFieldsGrid" class="grid-2" style="margin-bottom: 8px;"></div>
-        <details class="subtle" style="margin-top: 6px; padding-top: 8px;">
-          <summary>ویرایش JSON خام سفارش</summary>
+      <!-- Quick Order Fields (only key fields shown cleanly on edit) -->
+      <div id="accEditOrderSection" class="hidden" style="margin-bottom: 10px;">
+        <div id="accPayloadFieldsGrid" class="grid-2" style="margin-bottom: 6px;"></div>
+        <details class="subtle" style="margin-top: 8px; padding-top: 8px;">
+          <summary>ویرایش JSON کامل سفارش</summary>
           <div class="details-body" style="margin-top: 8px;">
             <textarea id="accRawPayloadInput" class="mono" style="min-height: 90px;"></textarea>
           </div>
         </details>
       </div>
 
-      <div class="section-sep">تنظیمات اختصاصی این اکانت (اختیاری — خالی = ارث‌بری از سراسری)</div>
-      <div class="grid-2" style="margin-bottom: 10px;">
-        <div class="field">
-          <label for="accQueueLeadInput">جبران صف کارگزاری (ms)</label>
-          <input id="accQueueLeadInput" type="number" step="10" min="0" max="5000" class="ltr" placeholder="مثلاً 550 مفید / 100 فارابی" />
-        </div>
-        <div class="field">
-          <label for="accStaggerInput">تاخیر پلکانی Stagger (ms)</label>
-          <input id="accStaggerInput" type="number" step="5" min="-2000" max="5000" class="ltr" placeholder="0 (هم‌زمان)" />
-        </div>
-        <div class="field">
-          <label for="accHttpDateSelect">همگام‌سازی HTTP Date Edge</label>
-          <select id="accHttpDateSelect">
-            <option value="inherit">پیروی از تنظیم سراسری</option>
-            <option value="true">فعال برای این اکانت</option>
-            <option value="false">غیرفعال برای این اکانت</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="accWarmupUrlInput">آدرس Warmup (اختیاری)</label>
-          <input id="accWarmupUrlInput" type="text" class="ltr" placeholder="مثلاً https://gateway.farabixo.com/" />
-        </div>
-      </div>
-
-      <details class="subtle" style="margin-top: 6px; padding-top: 8px;">
-        <summary>تنظیمات Burst اختصاصی این اکانت (اختیاری)</summary>
-        <div class="details-body" style="margin-top: 8px;">
+      <!-- Per-Account Advanced Drawer (collapsed by default) -->
+      <details class="subtle" style="margin-top: 10px; padding-top: 10px;">
+        <summary>تنظیمات اختصاصی این اکانت (جبران صف، پلکانی، Date Sync، Warmup)</summary>
+        <div class="details-body" style="margin-top: 10px;">
+          <div class="grid-2" style="margin-bottom: 10px;">
+            <div class="field">
+              <label for="accQueueLeadInput">جبران صف کارگزاری (ms)</label>
+              <input id="accQueueLeadInput" type="number" step="10" min="0" max="5000" class="ltr" placeholder="پیش‌فرض کارگزاری" />
+            </div>
+            <div class="field">
+              <label for="accStaggerInput">تاخیر پلکانی (ms)</label>
+              <input id="accStaggerInput" type="number" step="5" min="-2000" max="5000" class="ltr" placeholder="0" />
+            </div>
+            <div class="field">
+              <label for="accHttpDateSelect">همگام‌سازی هدر Date</label>
+              <select id="accHttpDateSelect">
+                <option value="inherit">مطابق تنظیم سراسری</option>
+                <option value="true">فعال</option>
+                <option value="false">غیرفعال</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="accWarmupUrlInput">آدرس Warmup (اختیاری)</label>
+              <input id="accWarmupUrlInput" type="text" class="ltr" placeholder="https://..." />
+            </div>
+          </div>
           <div class="grid-3">
             <div class="field">
               <label for="accBurstCountInput">تعداد ارسال</label>
               <input id="accBurstCountInput" type="number" min="1" max="30" class="ltr" placeholder="سراسری" />
             </div>
             <div class="field">
-              <label for="accMinGapInput">حداقل فاصله (ms)</label>
+              <label for="accMinGapInput">حداقل فاصله</label>
               <input id="accMinGapInput" type="number" step="10" min="0" class="ltr" placeholder="سراسری" />
             </div>
             <div class="field">
-              <label for="accMaxGapInput">حداکثر فاصله (ms)</label>
+              <label for="accMaxGapInput">حداکثر فاصله</label>
               <input id="accMaxGapInput" type="number" step="10" min="0" class="ltr" placeholder="سراسری" />
             </div>
           </div>
         </div>
       </details>
 
-      <div class="row" style="justify-content: flex-end; margin-top: 16px;">
-        <button class="btn btn-ghost" type="button" onclick="closeAccountModal()">انصراف</button>
-        <button id="accSaveBtn" class="btn btn-green" type="button" onclick="saveAccountModal()">ذخیره اکانت</button>
+      <div class="row" style="margin-top: 18px;">
+        <div id="accEditExtraActions" class="row hidden" style="gap: 8px;">
+          <button class="btn-link" type="button" onclick="duplicateCurrentAccount()">کپی</button>
+          <button class="btn-link danger" type="button" onclick="deleteCurrentAccount()">حذف</button>
+        </div>
+        <div class="row" style="margin-right: auto;">
+          <button class="btn btn-ghost btn-sm" type="button" onclick="closeAccountModal()">انصراف</button>
+          <button id="accSaveBtn" class="btn btn-green btn-sm" type="button" onclick="saveAccountModal()">ذخیره</button>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- LIVE RUN CONFIRMATION MODAL -->
+  <!-- CONFIRM LIVE RUN MODAL -->
   <div id="confirmModal" class="modal-bg hidden">
-    <div class="modal">
-      <h3>تایید ارسال سفارش سرخطی واقعی</h3>
+    <div class="modal" style="max-width: 440px;">
+      <h3>تایید ارسال سفارش واقعی</h3>
       <div id="confirmPreview" class="modal-box"></div>
       <div class="row" style="justify-content: flex-end;">
-        <button class="btn btn-ghost" type="button" onclick="closeModal()">انصراف</button>
-        <button class="btn btn-green" type="button" onclick="confirmLiveRun()">تایید و آماده‌باش همه اکانت‌های انتخاب‌شده</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeModal()">انصراف</button>
+        <button class="btn btn-green btn-sm" type="button" onclick="confirmLiveRun()">تایید و آماده‌باش</button>
       </div>
     </div>
   </div>
@@ -1094,32 +880,27 @@
     let lastInlineTarget = null;
     let lastCalTarget = null;
     let activeResultAccIdx = 0;
-    let editPayloadMode = null; // "nested_order" | "flat" | "raw"
+    let editPayloadMode = null;
     let editPayloadTypes = {};
     let editOriginalPayload = null;
+    let rawJsonTouched = false;
 
-    const LABELS = {
-      isin: "نماد (ISIN)",
-      inscode: "کد نماد",
-      symbolisin: "نماد (ISIN)",
-      symbolname: "نام نماد",
-      price: "قیمت",
-      orderprice: "قیمت",
-      quantity: "تعداد",
-      ordercount: "تعداد",
-      side: "جهت (0=خرید / 1=فروش)",
-      orderside: "جهت سفارش",
-      totalvalue: "ارزش کل",
-    };
+    const SIMPLE_KEYS = [
+      { match: ["symbolname", "symbol"], label: "نام نماد" },
+      { match: ["symbolisin", "isin", "inscode"], label: "کد نماد (ISIN)" },
+      { match: ["price", "orderprice"], label: "قیمت" },
+      { match: ["quantity", "ordercount", "count"], label: "تعداد" },
+      { match: ["side", "orderside"], label: "جهت سفارش" },
+    ];
 
     const STAGE_LABELS = {
       starting: "شروع...",
       mock_started: "سرور آزمایشی آماده",
-      syncing_ntp: "همگام‌سازی NTP",
-      synced: "NTP همگام شد",
-      waiting_warmup: "انتظار پیش‌گرمایش",
-      syncing_http_date: "همگام‌سازی Date",
-      http_date_synced: "Date همگام شد",
+      syncing_ntp: "همگام‌سازی ساعت...",
+      synced: "ساعت همگام شد",
+      waiting_warmup: "در انتظار پیش‌گرمایش...",
+      syncing_http_date: "همگام‌سازی ساعت کارگزاری...",
+      http_date_synced: "ساعت کارگزاری همگام شد",
       warmup_done: "اتصال گرم شد",
       armed: "آماده‌باش شلیک",
       completed: "تکمیل شد",
@@ -1134,13 +915,14 @@
       document.documentElement.setAttribute("data-theme", next);
       localStorage.setItem("oms_theme", next);
     });
+    document.getElementById("accRawPayloadInput").addEventListener("input", () => { rawJsonTouched = true; });
 
     function toast(msg, kind = "ok") {
       const el = document.createElement("div");
       el.className = `toast ${kind}`;
       el.textContent = msg;
       document.getElementById("toasts").appendChild(el);
-      setTimeout(() => el.remove(), 3800);
+      setTimeout(() => el.remove(), 3500);
     }
 
     function esc(s) {
@@ -1175,6 +957,10 @@
       return `${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}.${String(ms).padStart(3,"0")}`;
     }
 
+    function shortBrokerName(label) {
+      return String(label || "").split("(")[0].trim() || label;
+    }
+
     function summarizePayload(payload) {
       if (!payload || typeof payload !== "object") return "";
       const obj = payload.order && typeof payload.order === "object" ? payload.order : payload;
@@ -1184,11 +970,11 @@
       const parts = [];
       if (sym) parts.push(String(sym));
       if (qty !== null && price !== null) {
-        parts.push(`${Number(qty).toLocaleString("en-US")} × ${Number(price).toLocaleString("en-US")}`);
+        parts.push(`${Number(qty).toLocaleString("en-US")} عدد · قیمت ${Number(price).toLocaleString("en-US")}`);
       } else if (price !== null) {
         parts.push(`قیمت ${Number(price).toLocaleString("en-US")}`);
       }
-      return parts.join(" · ");
+      return parts.join(" — ");
     }
 
     // Live clock & countdown
@@ -1219,17 +1005,18 @@
     function renderAccounts() {
       const accounts = state?.accounts || [];
       const enabledCount = accounts.filter((a) => a.enabled).length;
+
       const pill = document.getElementById("selectedCountPill");
-      pill.textContent = `${enabledCount} از ${accounts.length} اکانت انتخاب‌شده`;
+      pill.textContent = accounts.length ? `${enabledCount} از ${accounts.length} انتخاب` : "خالی";
       pill.className = `pill ${enabledCount > 0 ? "ok" : "warn"}`;
 
       const liveBtn = document.getElementById("liveRunBtn");
       liveBtn.textContent =
         enabledCount > 1
-          ? `شروع و ارسال هم‌زمان (${enabledCount} اکانت)`
+          ? `ارسال هم‌زمان (${enabledCount} اکانت)`
           : enabledCount === 1
-          ? "شروع و ارسال سفارش (۱ اکانت)"
-          : "حداقل یک اکانت را تیک بزنید";
+          ? "شروع و ارسال سرخطی"
+          : "یک اکانت را تیک بزنید";
 
       const toolbar = document.getElementById("accountsToolbar");
       const filterPills = document.getElementById("brokerFilterPills");
@@ -1238,91 +1025,64 @@
       if (!accounts.length) {
         toolbar.classList.add("hidden");
         listEl.innerHTML = `
-          <div class="empty-accounts">
-            <div style="margin-bottom: 10px;">هنوز اکانتی اضافه نشده است. می‌توانید هر تعداد اکانت از <strong>مفید، فارابی، آگاه، اکسیر</strong> یا هر کارگزاری دیگر اضافه کنید.</div>
-            <button class="btn" type="button" onclick="openAccountModal(null)">+ افزودن اولین اکانت</button>
+          <div class="empty-box">
+            <div style="margin-bottom: 10px;">هنوز اکانتی ثبت نشده است.</div>
+            <button class="btn btn-sm" type="button" onclick="openAccountModal(null)">+ افزودن اولین اکانت</button>
           </div>
         `;
         return;
       }
 
-      toolbar.classList.remove("hidden");
-
-      // Group counts by broker
       const brokerMap = new Map();
       for (const a of accounts) {
         const key = a.broker || "other";
-        if (!brokerMap.has(key)) brokerMap.set(key, { label: a.broker_label || key, count: 0 });
+        if (!brokerMap.has(key)) brokerMap.set(key, { label: shortBrokerName(a.broker_label || key), count: 0 });
         brokerMap.get(key).count += 1;
       }
       if (brokerFilter !== "all" && !brokerMap.has(brokerFilter)) brokerFilter = "all";
 
-      let pillsHtml = `<button class="filter-btn ${brokerFilter === "all" ? "active" : ""}" type="button" onclick="setBrokerFilter('all')">همه (${accounts.length})</button>`;
-      for (const [bKey, info] of brokerMap.entries()) {
-        pillsHtml += `<button class="filter-btn ${brokerFilter === bKey ? "active" : ""}" type="button" onclick="setBrokerFilter('${esc(bKey)}')">${esc(info.label)} (${info.count})</button>`;
+      // Only show toolbar when helpful (>= 2 accounts)
+      if (accounts.length >= 2) {
+        toolbar.classList.remove("hidden");
+        if (brokerMap.size >= 2) {
+          let html = `<button class="filter-btn ${brokerFilter === "all" ? "active" : ""}" type="button" onclick="setBrokerFilter('all')">همه (${accounts.length})</button>`;
+          for (const [bKey, info] of brokerMap.entries()) {
+            html += `<button class="filter-btn ${brokerFilter === bKey ? "active" : ""}" type="button" onclick="setBrokerFilter('${esc(bKey)}')">${esc(info.label)} (${info.count})</button>`;
+          }
+          filterPills.innerHTML = html;
+        } else {
+          filterPills.innerHTML = "";
+        }
+      } else {
+        toolbar.classList.add("hidden");
       }
-      filterPills.innerHTML = pillsHtml;
 
       const filtered = brokerFilter === "all" ? accounts : accounts.filter((a) => a.broker === brokerFilter);
-      const globalTiming = state?.config?.timing || {};
 
       listEl.innerHTML = filtered
         .map((a) => {
-          let host = "";
-          try {
-            host = new URL(a.request.order_url).host;
-          } catch {
-            host = a.request.order_url || "";
-          }
           const orderSummary = summarizePayload(a.request.payload);
-
-          // Auth / JWT badge
-          let authBadge = `<span class="pill warn">بدون توکن</span>`;
-          if (a.jwt_status && a.jwt_status.is_expired) {
-            authBadge = `<span class="pill err" title="انقضا: ${esc(a.jwt_status.exp_iso)}">توکن منقضی!</span>`;
-          } else if (a.jwt_status && a.jwt_status.expires_before_target) {
-            authBadge = `<span class="pill warn" title="انقضا: ${esc(a.jwt_status.exp_iso)}">انقضا قبل هدف</span>`;
-          } else if (a.request.has_authorization) {
-            authBadge = `<span class="pill ok">توکن ✓</span>`;
-          } else if (a.request.has_cookie) {
-            authBadge = `<span class="pill ok">کوکی ✓</span>`;
+          let warnBadge = "";
+          if (a.jwt_status?.is_expired) {
+            warnBadge = `<span class="pill err">توکن منقضی</span>`;
+          } else if (a.jwt_status?.expires_before_target) {
+            warnBadge = `<span class="pill warn">انقضا نزدیک</span>`;
+          } else if (!a.request.has_authorization && !a.request.has_cookie) {
+            warnBadge = `<span class="pill warn">بدون توکن</span>`;
           }
-
-          const leadVal = a.timing?.oms_queue_lead_ms;
-          const effLead = leadVal !== null && leadVal !== undefined ? leadVal : (globalTiming.oms_queue_lead_ms ?? 0);
-          const stagger = Number(a.timing?.stagger_offset_ms || 0);
-          const effDateSync =
-            a.timing?.http_date_sync !== null && a.timing?.http_date_sync !== undefined
-              ? a.timing.http_date_sync
-              : Boolean(globalTiming.http_date_sync);
-
-          const badges = [authBadge];
-          if (effLead > 0) badges.push(`<span class="pill">صف: -${effLead}ms</span>`);
-          if (stagger !== 0) badges.push(`<span class="pill accent">پلکانی: ${stagger > 0 ? "+" : ""}${stagger}ms</span>`);
-          if (effDateSync) badges.push(`<span class="pill purple">Date Sync</span>`);
 
           return `
-            <div class="acc-card ${a.enabled ? "checked" : "unchecked"}">
-              <input class="acc-check" type="checkbox" ${a.enabled ? "checked" : ""} onchange="toggleAccount('${esc(a.id)}', this.checked)" title="تیک بزنید تا در ارسال سرخطی شرکت کند" />
-              <div class="acc-main">
-                <div class="acc-top">
-                  <div class="acc-title">
-                    <span class="acc-name">${esc(a.name)}</span>
-                    <span class="broker-tag" style="background: ${esc(a.broker_color || "#64748b")}">${esc(a.broker_label)}</span>
-                    ${badges.join("")}
-                  </div>
-                  <div class="acc-actions">
-                    <button class="btn btn-ghost btn-sm" type="button" onclick="openAccountModal('${esc(a.id)}')">ویرایش</button>
-                    <button class="btn btn-ghost btn-sm" type="button" onclick="runBenchmark('${esc(a.id)}')" title="تست پینگ و Date این اکانت">پینگ</button>
-                    <button class="btn btn-ghost btn-sm" type="button" onclick="duplicateAccount('${esc(a.id)}')" title="کپی برای ساخت اکانت دوم">کپی</button>
-                    <button class="btn btn-danger-ghost btn-sm" type="button" onclick="deleteAccount('${esc(a.id)}')" title="حذف اکانت">حذف</button>
-                  </div>
+            <div class="acc-row ${a.enabled ? "checked" : "unchecked"}">
+              <input class="acc-check" type="checkbox" ${a.enabled ? "checked" : ""} onchange="toggleAccount('${esc(a.id)}', this.checked)" />
+              <div class="acc-body">
+                <div class="acc-line-1">
+                  <span class="acc-name">${esc(a.name)}</span>
+                  <span class="broker-dot" style="background: ${esc(a.broker_color || "#64748b")}">${esc(shortBrokerName(a.broker_label))}</span>
+                  ${warnBadge}
                 </div>
-                <div class="acc-meta">
-                  <span class="mono">${esc(host)}</span>
-                  ${orderSummary ? `<span>·</span><strong style="color: var(--text);">${esc(orderSummary)}</strong>` : ""}
-                </div>
+                <div class="acc-line-2">${esc(orderSummary || "سفارش آماده")}</div>
               </div>
+              <button class="btn btn-ghost btn-sm" type="button" onclick="openAccountModal('${esc(a.id)}')">ویرایش</button>
             </div>
           `;
         })
@@ -1336,49 +1096,17 @@
 
     async function toggleAccount(id, enabled) {
       try {
-        await api("/api/accounts/toggle", {
-          method: "POST",
-          body: JSON.stringify({ id, enabled }),
-        });
+        await api("/api/accounts/toggle", { method: "POST", body: JSON.stringify({ id, enabled }) });
         await refresh(true);
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
     async function toggleAllAccounts(enabled) {
       try {
         const body = brokerFilter === "all" ? { all: true, enabled } : { broker: brokerFilter, enabled };
-        await api("/api/accounts/toggle", {
-          method: "POST",
-          body: JSON.stringify(body),
-        });
+        await api("/api/accounts/toggle", { method: "POST", body: JSON.stringify(body) });
         await refresh(true);
-      } catch (e) {
-        toast(e.message, "err");
-      }
-    }
-
-    async function duplicateAccount(id) {
-      try {
-        await api("/api/accounts/duplicate", { method: "POST", body: JSON.stringify({ id }) });
-        toast("اکانت کپی شد. حالا می‌توانید cURL اکانت جدید را در آن وارد کنید.", "ok");
-        await refresh(true);
-      } catch (e) {
-        toast(e.message, "err");
-      }
-    }
-
-    async function deleteAccount(id) {
-      const acc = (state?.accounts || []).find((a) => a.id === id);
-      if (!confirm(`آیا از حذف اکانت «${acc?.name || ""}» مطمئن هستید؟`)) return;
-      try {
-        await api("/api/accounts/delete", { method: "POST", body: JSON.stringify({ id }) });
-        toast("اکانت حذف شد.", "warn");
-        await refresh(true);
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
     function onBrokerSelectChange() {
@@ -1400,6 +1128,7 @@
       const grid = document.getElementById("accPayloadFieldsGrid");
       grid.innerHTML = "";
       editPayloadTypes = {};
+      rawJsonTouched = false;
       editOriginalPayload = payload ? JSON.parse(JSON.stringify(payload)) : {};
       document.getElementById("accRawPayloadInput").value =
         typeof payload === "string" ? payload : JSON.stringify(payload ?? {}, null, 2);
@@ -1416,75 +1145,68 @@
       } else {
         editPayloadMode = "raw";
       }
-
       if (!targetObj) return;
-      const priorityKeys = ["symbolName", "symbol", "symbolIsin", "isin", "price", "orderPrice", "quantity", "orderCount", "side", "orderSide"];
-      const entries = Object.entries(targetObj).sort(([a], [b]) => {
-        const ia = priorityKeys.findIndex((k) => k.toLowerCase() === a.toLowerCase());
-        const ib = priorityKeys.findIndex((k) => k.toLowerCase() === b.toLowerCase());
-        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-      });
 
-      for (const [k, v] of entries) {
-        const isObj = v !== null && typeof v === "object";
-        editPayloadTypes[k] = isObj ? "json" : typeof v;
-        const label = LABELS[k.toLowerCase()] || k;
-        const div = document.createElement("div");
-        div.className = "field";
-        div.innerHTML = `
-          <label>${esc(label)}</label>
-          <input type="text" class="ltr acc-payload-inp" data-key="${esc(k)}" value="${esc(isObj ? JSON.stringify(v) : v)}" />
-        `;
-        grid.appendChild(div);
+      // Show only the essential human-readable order fields (symbol, price, quantity, side)
+      const shownKeys = new Set();
+      for (const spec of SIMPLE_KEYS) {
+        const foundKey = Object.keys(targetObj).find((k) => spec.match.includes(k.toLowerCase()));
+        if (foundKey && !shownKeys.has(foundKey)) {
+          shownKeys.add(foundKey);
+          const v = targetObj[foundKey];
+          editPayloadTypes[foundKey] = typeof v;
+          const div = document.createElement("div");
+          div.className = "field";
+          div.innerHTML = `
+            <label>${esc(spec.label)}</label>
+            <input type="text" class="ltr acc-payload-inp" data-key="${esc(foundKey)}" value="${esc(v)}" />
+          `;
+          grid.appendChild(div);
+        }
       }
     }
 
     function readEditedPayload() {
       const rawTxt = document.getElementById("accRawPayloadInput").value.trim();
-      // If user edited raw JSON directly and it differs from original, check inputs vs raw
-      const fields = document.querySelectorAll(".acc-payload-inp");
-      if (editPayloadMode === "raw" || fields.length === 0) {
+      if (rawJsonTouched || editPayloadMode === "raw") {
         try { return rawTxt ? JSON.parse(rawTxt) : {}; } catch { return rawTxt; }
       }
-      const updated = {};
-      fields.forEach((el) => {
+      const base = editOriginalPayload && typeof editOriginalPayload === "object"
+        ? JSON.parse(JSON.stringify(editOriginalPayload))
+        : {};
+      const target = editPayloadMode === "nested_order" ? (base.order || (base.order = {})) : base;
+      document.querySelectorAll(".acc-payload-inp").forEach((el) => {
         const k = el.dataset.key;
         const t = editPayloadTypes[k];
         const v = el.value;
         if (t === "number") {
           const n = Number(v);
-          updated[k] = Number.isNaN(n) ? v : n;
+          target[k] = Number.isNaN(n) ? v : n;
         } else if (t === "boolean") {
-          updated[k] = v.toLowerCase() === "true" || v === "1";
-        } else if (t === "json") {
-          try { updated[k] = JSON.parse(v); } catch { updated[k] = v; }
+          target[k] = v.toLowerCase() === "true" || v === "1";
         } else {
-          updated[k] = v;
+          target[k] = v;
         }
       });
-      if (editPayloadMode === "nested_order") {
-        const base = editOriginalPayload && typeof editOriginalPayload === "object" ? { ...editOriginalPayload } : {};
-        base.order = updated;
-        return base;
-      }
-      return updated;
+      return base;
     }
 
     function openAccountModal(accountId) {
       populateBrokerSelect();
-      const modal = document.getElementById("accountModal");
       const acc = accountId ? (state?.accounts || []).find((a) => a.id === accountId) : null;
 
       document.getElementById("accEditId").value = acc ? acc.id : "";
-      document.getElementById("accModalTitle").textContent = acc ? `ویرایش اکانت: ${acc.name}` : "افزودن اکانت جدید";
+      document.getElementById("accModalTitle").textContent = acc ? `ویرایش: ${acc.name}` : "افزودن اکانت جدید";
       document.getElementById("accNameInput").value = acc ? acc.name : "";
       document.getElementById("accBrokerSelect").value = acc ? acc.broker : "auto";
       document.getElementById("accCustomBrokerInput").value = acc && acc.broker === "other" ? acc.broker_label : "";
       document.getElementById("customBrokerLabelWrap").classList.toggle("hidden", !(acc && acc.broker === "other"));
       document.getElementById("accCurlInput").value = "";
       document.getElementById("accCurlLabel").textContent = acc
-        ? "به‌روزرسانی cURL / توکن جدید (اختیاری — اگر فقط قیمت/تعداد تغییر می‌دهید خالی بگذارید)"
-        : "دستور Copy as cURL از Chrome (F12 → Network → راست‌کلیک روی درخواست سفارش)";
+        ? "به‌روزرسانی cURL / توکن تازه (اختیاری)"
+        : "دستور Copy as cURL سفارش";
+      document.getElementById("accCurlHint").classList.toggle("hidden", Boolean(acc));
+      document.getElementById("accEditExtraActions").classList.toggle("hidden", !acc);
 
       const editOrderSec = document.getElementById("accEditOrderSection");
       if (acc) {
@@ -1506,11 +1228,35 @@
       document.getElementById("accMinGapInput").value = acc?.burst?.min_gap_ms ?? "";
       document.getElementById("accMaxGapInput").value = acc?.burst?.max_gap_ms ?? "";
 
-      modal.classList.remove("hidden");
+      document.getElementById("accountModal").classList.remove("hidden");
     }
 
     function closeAccountModal() {
       document.getElementById("accountModal").classList.add("hidden");
+    }
+
+    async function duplicateCurrentAccount() {
+      const id = document.getElementById("accEditId").value.trim();
+      if (!id) return;
+      try {
+        await api("/api/accounts/duplicate", { method: "POST", body: JSON.stringify({ id }) });
+        closeAccountModal();
+        toast("اکانت کپی شد.", "ok");
+        await refresh(true);
+      } catch (e) { toast(e.message, "err"); }
+    }
+
+    async function deleteCurrentAccount() {
+      const id = document.getElementById("accEditId").value.trim();
+      if (!id) return;
+      const acc = (state?.accounts || []).find((a) => a.id === id);
+      if (!confirm(`اکانت «${acc?.name || ""}» حذف شود؟`)) return;
+      try {
+        await api("/api/accounts/delete", { method: "POST", body: JSON.stringify({ id }) });
+        closeAccountModal();
+        toast("اکانت حذف شد.", "warn");
+        await refresh(true);
+      } catch (e) { toast(e.message, "err"); }
     }
 
     async function saveAccountModal() {
@@ -1543,7 +1289,7 @@
       btn.disabled = true;
       try {
         if (!id) {
-          if (!raw_curl) throw new Error("برای افزودن اکانت جدید، دستور Copy as cURL الزامی است.");
+          if (!raw_curl) throw new Error("ابتدا دستور Copy as cURL را وارد کنید.");
           await api("/api/accounts", {
             method: "POST",
             body: JSON.stringify({
@@ -1556,7 +1302,7 @@
               burst,
             }),
           });
-          toast("اکانت جدید با موفقیت اضافه شد.", "ok");
+          toast("اکانت جدید اضافه شد.", "ok");
         } else {
           const payloadObj = raw_curl ? null : readEditedPayload();
           await api("/api/accounts/update", {
@@ -1573,7 +1319,7 @@
               burst,
             }),
           });
-          toast("تغییرات اکانت ذخیره شد.", "ok");
+          toast("ذخیره شد.", "ok");
         }
         closeAccountModal();
         await refresh(true);
@@ -1589,23 +1335,28 @@
       const timing = cfg.timing || {};
       const burst = cfg.burst || {};
       const client = cfg.client || {};
-      const cal = cfg.calibration || {};
 
       document.getElementById("targetTimeInput").value = timing.target_time || "";
       document.getElementById("dynamicRttInput").checked = Boolean(timing.dynamic_rtt_compensation);
       document.getElementById("httpDateSyncInput").checked = Boolean(timing.http_date_sync);
       document.getElementById("omsQueueLeadInput").value = timing.oms_queue_lead_ms ?? 0;
-      document.getElementById("httpDateMaxOffsetInput").value = timing.http_date_max_offset_ms ?? 1500;
-      updateTargetLabel();
-
       document.getElementById("warmupLeadInput").value = warmup.warmup_lead_sec ?? 15;
       document.getElementById("burstCountInput").value = burst.burst_count ?? 4;
       document.getElementById("minGapInput").value = burst.min_gap_ms ?? 320;
       document.getElementById("maxGapInput").value = burst.max_gap_ms ?? 350;
       document.getElementById("backendSelect").value = client.backend || "curl_cffi";
-      document.getElementById("safetyBufferInput").value = cal.safety_buffer_ms ?? 15;
-      document.getElementById("dispatchModeSelect").value = burst.dispatch_mode || "paced";
       document.getElementById("stopOnSuccessInput").checked = burst.stop_on_success !== false;
+
+      // Quiet 1-line summary of active timing settings
+      const chips = [];
+      if (timing.dynamic_rtt_compensation) chips.push("جبران پینگ");
+      if (timing.http_date_sync) chips.push("همگام‌سازی Date");
+      if (Number(timing.oms_queue_lead_ms || 0) > 0) chips.push(`صف -${timing.oms_queue_lead_ms}ms`);
+      chips.push(`${burst.burst_count ?? 4} ارسال (${burst.min_gap_ms ?? 320}–${burst.max_gap_ms ?? 350}ms)`);
+      document.getElementById("activeSettingsStrip").innerHTML = `
+        <span>تنظیمات فعال: ${esc(chips.join(" · "))}</span>
+        <button class="btn-link" type="button" onclick="document.getElementById('advancedDetails').open = true">تغییر</button>
+      `;
     }
 
     function renderResultTab(idx) {
@@ -1618,26 +1369,14 @@
         bar.classList.remove("hidden");
         bar.innerHTML = results
           .map((item, i) => {
-            const rep = item.report || {};
-            const recs = rep.records || [];
-            const accepted = recs.some((r) => r.status_code >= 200 && r.status_code < 300);
-            const hasErr = Boolean(rep.error) || recs.length === 0;
-            const pillCls = accepted ? "ok" : hasErr ? "err" : "warn";
-            const pillTxt = accepted ? "ثبت شد" : hasErr ? "خطا" : `${recs.length} ارسال`;
-            const hdTxt =
-              rep.applied_http_date_shift_ms !== null && rep.applied_http_date_shift_ms !== undefined
-                ? ` · Date: ${rep.applied_http_date_shift_ms >= 0 ? "+" : ""}${rep.applied_http_date_shift_ms}ms`
-                : "";
+            const recs = item.report?.records || [];
+            const ok = recs.some((r) => r.status_code >= 200 && r.status_code < 300);
+            const cls = ok ? "ok" : item.report?.error ? "err" : "warn";
             return `
-              <div class="res-acc-tab ${i === activeResultAccIdx ? "active" : ""}" onclick="renderResultTab(${i})">
-                <div class="row" style="margin-bottom: 4px;">
-                  <strong style="font-size: 12.5px;">${esc(item.account_name || `اکانت ${i + 1}`)}</strong>
-                  <span class="pill ${pillCls}">${pillTxt}</span>
-                </div>
-                <div style="font-size: 11px; color: var(--muted);">
-                  ${esc(item.broker_label || "")}${esc(hdTxt)}
-                </div>
-              </div>
+              <button type="button" class="res-tab ${i === activeResultAccIdx ? "active" : ""}" onclick="renderResultTab(${i})">
+                <span>${esc(item.account_name || `اکانت ${i + 1}`)}</span>
+                <span class="pill ${cls}">${ok ? "ثبت شد" : "بررسی"}</span>
+              </button>
             `;
           })
           .join("");
@@ -1650,7 +1389,7 @@
       const cal = active.calibration;
       document.getElementById("resultLogName").textContent = rep.log_file || "";
 
-      if (rep.error && (!rep.records || !rep.records.length)) {
+      if (rep.error && !(rep.records || []).length) {
         document.getElementById("resultTableBody").innerHTML =
           `<tr><td colspan="6" style="color: var(--red);">${esc(rep.error)}</td></tr>`;
       } else {
@@ -1672,25 +1411,21 @@
       }
 
       const calBar = document.getElementById("resultCalBar");
-      if (cal || rep.http_date_sync) {
+      if (cal || rep.http_date_sync?.success) {
         calBar.classList.remove("hidden");
         const parts = [];
         if (cal) {
           lastInlineTarget = cal.recommended_target_ms;
-          parts.push(`میانگین پینگ: <strong class="mono">${cal.avg_rtt_ms} ms</strong>`);
-          if (cal.recommended_target_ms) {
-            parts.push(`ساعت پیشنهادی: <strong class="mono">${esc(cal.recommended_target_ms)}</strong>`);
-          }
+          parts.push(`پینگ: <strong class="mono">${cal.avg_rtt_ms}ms</strong>`);
+          if (cal.recommended_target_ms) parts.push(`پیشنهاد: <strong class="mono">${esc(cal.recommended_target_ms)}</strong>`);
         }
-        if (rep.http_date_sync && rep.http_date_sync.success) {
-          parts.push(
-            `اختلاف Date کارگزاری: <strong class="mono">${rep.http_date_sync.offset_ms >= 0 ? "+" : ""}${rep.http_date_sync.offset_ms} ms</strong> (±${rep.http_date_sync.error_ms}ms)`
-          );
+        if (rep.http_date_sync?.success) {
+          parts.push(`Date: <strong class="mono">${rep.http_date_sync.offset_ms >= 0 ? "+" : ""}${rep.http_date_sync.offset_ms}ms</strong>`);
         }
         document.getElementById("resultCalText").innerHTML = parts.join(" · ");
         document.getElementById("applyInlineBtn").classList.toggle(
           "hidden",
-          !(state?.job?.mode === "live" && cal && cal.recommended_target_ms)
+          !(state?.job?.mode === "live" && cal?.recommended_target_ms)
         );
       } else {
         calBar.classList.add("hidden");
@@ -1708,67 +1443,35 @@
       if (running) {
         const cnt = job.accounts_count || 1;
         document.getElementById("runningModeTag").textContent =
-          job.mode === "live"
-            ? `آماده‌باش ارسال واقعی (${cnt} اکانت)`
-            : `تست آزمایشی بی‌خطر (${cnt} اکانت)`;
-        const stageMap = {
-          starting: "شروع پروسه...",
-          mock_started: `سرور آزمایشی آماده شد (${job.mock_open_time || ""})`,
-          syncing_ntp: "در حال همگام‌سازی ساعت NTP...",
-          synced: `ساعت NTP همگام شد · هدف: ${job.target_time || ""}`,
-          waiting_warmup: `تا پیش‌گرمایش اتصال‌ها (${job.warmup_time || ""})`,
-          syncing_http_date: "در حال همگام‌سازی هدر Date سرور کارگزاری‌ها...",
-          http_date_synced: "همگام‌سازی ساعت کارگزاری‌ها انجام شد",
-          warmup_done: "اتصال‌ها گرم شدند · آماده برای شلیک",
-          armed: `آماده‌باش نهایی تا ${job.target_time || ""}`,
-        };
-        document.getElementById("countdownStageText").textContent = stageMap[job.stage] || "در حال اجرا...";
+          job.mode === "live" ? `ارسال واقعی (${cnt} اکانت)` : `تست آزمایشی (${cnt} اکانت)`;
+        document.getElementById("countdownStageText").textContent =
+          STAGE_LABELS[job.stage] || "در حال اجرا...";
 
         const accStates = Object.values(job.account_states || {});
-        const liveGrid = document.getElementById("liveAccountsGrid");
-        if (accStates.length > 0) {
-          liveGrid.classList.remove("hidden");
-          liveGrid.innerHTML = accStates
-            .map((st) => {
-              const stLabel = STAGE_LABELS[st.stage] || st.stage;
-              const cls = st.stage === "completed" ? "ok" : st.stage === "account_error" ? "err" : "accent";
-              const extra = st.target_time ? `شلیک: ${st.target_time}` : (st.warmup_rtt_ms ? `پینگ گرم: ${st.warmup_rtt_ms}ms` : "");
-              return `
-                <div class="live-acc-item">
-                  <div class="row" style="margin-bottom: 3px;">
-                    <strong>${esc(st.account_name || st.account_id)}</strong>
-                    <span class="pill ${cls}">${esc(stLabel)}</span>
-                  </div>
-                  <div class="mono" style="font-size: 11px; color: var(--muted);">${esc(extra || st.broker_label || "")}</div>
-                </div>
-              `;
-            })
+        const listEl = document.getElementById("liveAccountsList");
+        if (accStates.length > 1) {
+          listEl.classList.remove("hidden");
+          listEl.innerHTML = accStates
+            .map((st) => `
+              <div class="live-acc-row">
+                <strong>${esc(st.account_name || st.account_id)}</strong>
+                <span class="pill ${st.stage === "completed" ? "ok" : st.stage === "account_error" ? "err" : "accent"}">
+                  ${esc(STAGE_LABELS[st.stage] || st.stage)}
+                </span>
+              </div>
+            `)
             .join("");
         } else {
-          liveGrid.classList.add("hidden");
-        }
-
-        const evts = job.events || [];
-        const logBox = document.getElementById("liveEventLog");
-        if (evts.length) {
-          logBox.classList.remove("hidden");
-          logBox.innerHTML = evts
-            .slice(-12)
-            .reverse()
-            .map((e) => `<div><span class="mono" style="color: var(--accent);">[${esc(e.time)}]</span> ${esc(e.text)}</div>`)
-            .join("");
-        } else {
-          logBox.classList.add("hidden");
+          listEl.classList.add("hidden");
         }
       }
 
-      // Result Card
       const card = document.getElementById("resultCard");
       const accResults = job.account_results || [];
       if (accResults.length > 0) {
         card.classList.remove("hidden");
         renderResultTab(activeResultAccIdx);
-      } else if (job.report && job.report.records && job.report.records.length > 0) {
+      } else if (job.report?.records?.length) {
         job.account_results = [{ account_name: "سفارش", report: job.report, calibration: job.calibration }];
         card.classList.remove("hidden");
         renderResultTab(0);
@@ -1777,7 +1480,7 @@
       if (lastJobState === "running" && job.state === "completed") {
         activeResultAccIdx = 0;
         if (accResults.length > 0) renderResultTab(0);
-        toast("اجرا برای همه اکانت‌های انتخاب‌شده کامل شد.", "ok");
+        toast("اجرا کامل شد.", "ok");
       } else if (lastJobState === "running" && job.state === "error") {
         toast(job.error || "خطا در اجرا", "err");
       }
@@ -1795,36 +1498,20 @@
           renderAccounts();
         }
         renderJob(d.job, d.is_placeholder);
-      } catch (e) {
-        console.error(e);
-      }
+      } catch (e) { console.error(e); }
     }
 
-    function updateTargetLabel() {
-      const dyn = document.getElementById("dynamicRttInput").checked;
-      document.getElementById("targetTimeLabel").textContent = dyn
-        ? "ساعت رسیدن هدف به سرور (ساعت:دقیقه:ثانیه.میلی‌ثانیه)"
-        : "ساعت شروع ارسال (ساعت:دقیقه:ثانیه.میلی‌ثانیه)";
-    }
-
-    async function saveTimingSettings() {
+    async function saveTargetOnly() {
       try {
         await api("/api/config", {
           method: "POST",
           body: JSON.stringify({
-            timing: {
-              target_time: document.getElementById("targetTimeInput").value.trim(),
-              dynamic_rtt_compensation: document.getElementById("dynamicRttInput").checked,
-              http_date_sync: document.getElementById("httpDateSyncInput").checked,
-              oms_queue_lead_ms: Number(document.getElementById("omsQueueLeadInput").value || 0),
-            },
+            timing: { target_time: document.getElementById("targetTimeInput").value.trim() },
           }),
         });
-        toast("تنظیمات زمان و همگام‌سازی ذخیره شد.", "ok");
+        toast("ساعت هدف ذخیره شد.", "ok");
         await refresh(true);
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
     async function saveAdvancedAll() {
@@ -1832,91 +1519,58 @@
         await api("/api/config", {
           method: "POST",
           body: JSON.stringify({
-            warmup: {
-              warmup_lead_sec: Number(document.getElementById("warmupLeadInput").value),
-            },
+            warmup: { warmup_lead_sec: Number(document.getElementById("warmupLeadInput").value) },
             timing: {
               target_time: document.getElementById("targetTimeInput").value.trim(),
               dynamic_rtt_compensation: document.getElementById("dynamicRttInput").checked,
               http_date_sync: document.getElementById("httpDateSyncInput").checked,
               oms_queue_lead_ms: Number(document.getElementById("omsQueueLeadInput").value || 0),
-              http_date_max_offset_ms: Number(document.getElementById("httpDateMaxOffsetInput").value || 1500),
             },
             burst: {
               burst_count: Number(document.getElementById("burstCountInput").value),
               min_gap_ms: Number(document.getElementById("minGapInput").value),
               max_gap_ms: Number(document.getElementById("maxGapInput").value),
-              dispatch_mode: document.getElementById("dispatchModeSelect").value,
               stop_on_success: document.getElementById("stopOnSuccessInput").checked,
             },
             client: { backend: document.getElementById("backendSelect").value },
-            calibration: { safety_buffer_ms: Number(document.getElementById("safetyBufferInput").value) },
           }),
         });
-        toast("همه تنظیمات سراسری ذخیره شد.", "ok");
+        toast("تنظیمات ذخیره شد.", "ok");
         await refresh(true);
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
-    async function runBenchmark(accountId = null) {
+    async function runBenchmark() {
       const btn = document.getElementById("pingBtn");
       btn.disabled = true;
-      btn.textContent = "در حال تست پینگ و Date...";
+      btn.textContent = "در حال تست...";
       try {
-        const res = await api("/api/benchmark", {
-          method: "POST",
-          body: JSON.stringify({ account_id: accountId, include_http_date: true }),
-        });
+        const res = await api("/api/benchmark", { method: "POST", body: JSON.stringify({ include_http_date: true }) });
         const bar = document.getElementById("pingSummaryBar");
         bar.classList.remove("hidden");
         const off = res.ntp.median_offset_ms;
-        let rows = `
-          <div class="bench-row">
-            <span><strong>ساعت NTP</strong> (${res.ntp.successful_count}/${res.ntp.total_count} سرور)</span>
-            <span>اختلاف: <strong class="mono">${off >= 0 ? "+" : ""}${off} ms</strong></span>
-          </div>
-        `;
+        let html = `<div class="bench-line"><span>ساعت NTP</span><strong class="mono">${off >= 0 ? "+" : ""}${off} ms</strong></div>`;
         for (const b of (res.brokers || [])) {
-          const rttStr = b.rtt
-            ? `پینگ گرم: <strong class="mono">${b.rtt.avg_ms} ms</strong> (یک‌طرفه ${b.rtt.one_way_ms}ms)`
-            : `<span style="color: var(--red);">${esc(b.rtt_error || "خطا")}</span>`;
-          let hdStr = "";
-          if (b.http_date) {
-            if (b.http_date.success) {
-              const hOff = b.http_date.offset_ms;
-              hdStr = ` · اختلاف Date: <strong class="mono" style="color: var(--purple);">${hOff >= 0 ? "+" : ""}${hOff} ms</strong> (±${b.http_date.error_ms}ms)`;
-            } else {
-              hdStr = ` · Date: <span style="color: var(--amber);">ناموفق</span>`;
-            }
-          }
-          rows += `
-            <div class="bench-row">
-              <span><strong>${esc(b.label)}</strong> <span class="mono" style="font-size:11px;">(${esc(b.host)})</span></span>
-              <span>${rttStr}${hdStr}</span>
-            </div>
-          `;
+          const rtt = b.rtt ? `پینگ <strong class="mono">${b.rtt.avg_ms}ms</strong>` : esc(b.rtt_error || "خطا");
+          const hd = b.http_date?.success ? ` · Date <strong class="mono">${b.http_date.offset_ms >= 0 ? "+" : ""}${b.http_date.offset_ms}ms</strong>` : "";
+          html += `<div class="bench-line"><span>${esc(shortBrokerName(b.label))}</span><span>${rtt}${hd}</span></div>`;
         }
-        bar.innerHTML = rows;
+        bar.innerHTML = html;
         await refresh(false);
       } catch (e) {
         toast(e.message, "err");
       } finally {
         btn.disabled = false;
-        btn.textContent = "تست ساعت، پینگ و Date کارگزاری‌ها";
+        btn.textContent = "تست ساعت و پینگ";
       }
     }
 
     async function startMockRun() {
       try {
         await api("/api/run/mock", { method: "POST", body: JSON.stringify({ open_in_sec: 5.5 }) });
-        const cnt = (state?.accounts || []).filter((a) => a.enabled).length || 1;
-        toast(`تست آزمایشی برای ${cnt} اکانت شروع شد.`, "ok");
+        toast("تست آزمایشی شروع شد.", "ok");
         await refresh(false);
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
     async function openLiveConfirm() {
@@ -1924,10 +1578,10 @@
       const accounts = state.accounts || [];
       const selected = accounts.filter((a) => a.enabled);
       if (accounts.length > 0 && selected.length === 0) {
-        return toast("حداقل یک اکانت را در بخش ۱ تیک بزنید.", "warn");
+        return toast("ابتدا حداقل یک اکانت را تیک بزنید.", "warn");
       }
       if (accounts.length === 0 && state.is_placeholder) {
-        return toast("ابتدا در بخش ۱ حداقل یک اکانت با cURL واقعی اضافه کنید.", "warn");
+        return toast("ابتدا حداقل یک اکانت اضافه کنید.", "warn");
       }
 
       const uiTarget = document.getElementById("targetTimeInput").value.trim();
@@ -1935,65 +1589,38 @@
         try {
           await api("/api/config", { method: "POST", body: JSON.stringify({ timing: { target_time: uiTarget } }) });
           await refresh(true);
-        } catch (e) {
-          return toast(e.message, "err");
-        }
+        } catch (e) { return toast(e.message, "err"); }
       }
 
       const c = state.config;
-      const listHtml = (selected.length ? selected : [{ name: "سفارش پیش‌فرض", broker_label: "", request: c.request, timing: {}, jwt_status: state.jwt_status }])
-        .map((a) => {
-          const effLead = a.timing?.oms_queue_lead_ms ?? c.timing.oms_queue_lead_ms ?? 0;
-          const stagger = Number(a.timing?.stagger_offset_ms || 0);
-          const effDate = a.timing?.http_date_sync ?? c.timing.http_date_sync;
-          const summary = summarizePayload(a.request.payload);
-          let warn = "";
-          if (a.jwt_status?.is_expired) {
-            warn = `<div style="color: var(--red); font-weight: 700; font-size: 11.5px;">⚠ توکن JWT منقضی شده (${esc(a.jwt_status.exp_iso)})!</div>`;
-          } else if (a.jwt_status?.expires_before_target) {
-            warn = `<div style="color: var(--amber); font-weight: 700; font-size: 11.5px;">⚠ توکن قبل از ساعت هدف منقضی می‌شود!</div>`;
-          }
-          return `
-            <div style="padding: 8px 0; border-bottom: 1px solid var(--border);">
-              <div class="row">
-                <strong>${esc(a.name)}</strong>
-                <span class="pill">${esc(a.broker_label || "")}</span>
-              </div>
-              <div style="font-size: 11.5px; color: var(--muted);">
-                ${summary ? `سفارش: <strong style="color:var(--text);">${esc(summary)}</strong> · ` : ""}
-                صف: -${effLead}ms${stagger ? ` · پلکانی: ${stagger > 0 ? "+" : ""}${stagger}ms` : ""}${effDate ? " · Date Sync فعال" : ""}
-              </div>
-              ${warn}
-            </div>
-          `;
-        })
-        .join("");
-
+      const items = selected.length ? selected : [{ name: "سفارش", broker_label: "", request: c.request, jwt_status: state.jwt_status }];
       document.getElementById("confirmPreview").innerHTML = `
-        <div style="margin-bottom: 8px;">
-          <strong>ساعت هدف:</strong> <span class="mono">${esc(c.timing.target_time)}</span>
-          ${c.timing.dynamic_rtt_compensation ? ' <span class="pill ok">پینگ/۲ فعال</span>' : ""}
-          ${c.timing.http_date_sync ? ' <span class="pill purple">Date Sync سراسری فعال</span>' : ""}
+        <div style="margin-bottom: 10px;">
+          ساعت هدف: <strong class="mono">${esc(c.timing.target_time)}</strong> · تعداد اکانت: <strong>${items.length}</strong>
         </div>
-        <div style="margin-bottom: 6px; font-weight: 700;">اکانت‌های انتخاب‌شده (${selected.length || 1}):</div>
-        ${listHtml}
+        ${items.map((a) => `
+          <div style="padding: 7px 0; border-top: 1px solid var(--border);">
+            <div class="row">
+              <strong>${esc(a.name)}</strong>
+              <span class="pill">${esc(shortBrokerName(a.broker_label))}</span>
+            </div>
+            <div style="font-size: 11.5px; color: var(--muted);">${esc(summarizePayload(a.request.payload))}</div>
+            ${a.jwt_status?.is_expired ? `<div style="color: var(--red); font-size: 11.5px; font-weight: 700;">⚠ توکن منقضی شده!</div>` : ""}
+          </div>
+        `).join("")}
       `;
       document.getElementById("confirmModal").classList.remove("hidden");
     }
 
-    function closeModal() {
-      document.getElementById("confirmModal").classList.add("hidden");
-    }
+    function closeModal() { document.getElementById("confirmModal").classList.add("hidden"); }
 
     async function confirmLiveRun() {
       closeModal();
       try {
         await api("/api/run/live", { method: "POST", body: "{}" });
-        toast("همه اکانت‌های انتخاب‌شده در حالت آماده‌باش قرار گرفتند.", "ok");
+        toast("در حالت آماده‌باش قرار گرفت.", "ok");
         await refresh(false);
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
     async function cancelJob() {
@@ -2001,9 +1628,7 @@
         await api("/api/run/cancel", { method: "POST", body: "{}" });
         toast("اجرا لغو شد.", "warn");
         await refresh(false);
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
     async function loadLogs() {
@@ -2013,9 +1638,7 @@
         sel.innerHTML = res.logs.length
           ? res.logs.map((l) => `<option value="${esc(l.name)}">${esc(l.name)} (${l.modified_iso})</option>`).join("")
           : `<option value="">لاگی یافت نشد</option>`;
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
     async function analyzeSelectedLog() {
@@ -2027,12 +1650,11 @@
         lastCalTarget = c.recommended_target_ms;
         document.getElementById("calOutputBox").classList.remove("hidden");
         document.getElementById("calOutputText").innerHTML =
-          `میانگین پینگ: <strong class="mono">${c.avg_rtt_ms} ms</strong>` +
-          (c.oms_clock_offset_ms !== null ? ` · اختلاف OMS: <strong class="mono">${c.oms_clock_offset_ms > 0 ? "+" : ""}${c.oms_clock_offset_ms} ms</strong>` : "") +
-          (c.recommended_target_ms ? ` · هدف پیشنهادی: <strong class="mono">${esc(c.recommended_target_ms)}</strong>` : "");
+          `پینگ: <strong class="mono">${c.avg_rtt_ms}ms</strong>` +
+          (c.recommended_target_ms ? ` · پیشنهاد: <strong class="mono">${esc(c.recommended_target_ms)}</strong>` : "");
         document.getElementById("applyCalBtn").classList.toggle("hidden", !c.recommended_target_ms);
 
-        const clsMap = { accepted: ["ok", "پذیرفته"], too_early: ["warn", "زود"], rate_limited: ["err", "محدودیت"], other: ["", "سایر"] };
+        const clsMap = { accepted: ["ok", "ثبت"], too_early: ["warn", "زود"], rate_limited: ["err", "محدودیت"], other: ["", "سایر"] };
         document.getElementById("calTableBody").innerHTML = c.entries.map((e) => {
           const [p, t] = clsMap[e.classification] || ["", e.classification];
           return `
@@ -2045,20 +1667,16 @@
               <td class="clip" title="${esc(e.response_body)}">${esc(e.response_body)}</td>
             </tr>`;
         }).join("");
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
     async function applyRecommended(target) {
       if (!target) return;
       try {
         await api("/api/calibrate/apply", { method: "POST", body: JSON.stringify({ target_time: target }) });
-        toast(`ساعت هدف جدید (${target}) اعمال شد.`, "ok");
+        toast(`ساعت ${target} اعمال شد.`, "ok");
         await refresh(true);
-      } catch (e) {
-        toast(e.message, "err");
-      }
+      } catch (e) { toast(e.message, "err"); }
     }
 
     refresh(true);
@@ -2066,9 +1684,7 @@
       const job = state?.job;
       if (job?.state === "running" && job?.stage === "armed" && job?.target_epoch) {
         const remSec = job.target_epoch - (Date.now() + clockOffsetMs) / 1000;
-        if (remSec < 4.5 && remSec > -0.5) {
-          return;
-        }
+        if (remSec < 4.5 && remSec > -0.5) return;
       }
       if (job?.state === "running" || document.visibilityState === "visible") {
         refresh(false);
