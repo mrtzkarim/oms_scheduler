@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>همگام‌ساز توکن سرخطی</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="title-wrap">
+      <h1>همگام‌ساز توکن سرخطی</h1>
+      <span id="serverStatus" class="pill pill-muted">در حال بررسی سرور...</span>
+    </div>
+    <button id="refreshBtn" class="icon-btn" type="button" title="به‌روزرسانی">↻</button>
+  </header>
+
+  <div id="serverWarning" class="alert alert-warn hidden">
+    اتصال به پنل <code>127.0.0.1:8765</code> برقرار نیست. ابتدا تونل SSH را باز کنید و سپس ↻ را بزنید.
+  </div>
+
+  <main id="tokensContainer" class="tokens-list"></main>
+
+  <div id="emptyState" class="empty-state hidden">
+    <p>هنوز توکنی ثبت نشده است.</p>
+    <small>کافیست در یک تب کروم وارد <b>مفید آنلاین</b> یا <b>فارابیکسو</b> شوید؛ توکن به‌صورت خودکار اینجا ظاهر می‌شود.</small>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <footer class="footer">
+    <button id="syncAllBtn" class="btn btn-primary" type="button" disabled>
+      ارسال همه توکن‌های معتبر به سرور سرخطی
+    </button>
+    <div class="footer-links">
+      <button id="openPanelBtn" class="btn btn-ghost" type="button">باز کردن پنل سرخطی</button>
+      <button id="clearBtn" class="btn btn-ghost btn-danger-text" type="button">پاک کردن لیست</button>
+    </div>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

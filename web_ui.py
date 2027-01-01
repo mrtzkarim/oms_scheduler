@@ -1062,18 +1062,51 @@ def _update_account_from_ui(body: dict[str, Any]) -> tuple[dict[str, Any], dict[
     acc = copy.deepcopy(accounts[idx])
 
     raw_curl = str(body.get("raw_curl") or "").strip()
+    token_only = bool(body.get("token_only", False))
     if raw_curl:
-        parsed = parse_curl(raw_curl)
-        acc["request"]["order_url"] = parsed.order_url
-        acc["request"]["method"] = parsed.method
-        acc["request"]["headers"] = parsed.headers
-        if "payload" not in body or body["payload"] is None:
-            acc["request"]["payload"] = parsed.payload if parsed.payload is not None else {}
-        if body.get("broker") in (None, "", "auto"):
-            b_id, b_lbl = detect_broker_from_url(parsed.order_url)
-            acc["broker"] = b_id
-            if not body.get("broker_label"):
-                acc["broker_label"] = b_lbl
+        if token_only:
+            new_auth = ""
+            if raw_curl.lower().startswith("bearer "):
+                new_auth = raw_curl
+            elif raw_curl.startswith("eyJ") and raw_curl.count(".") == 2 and " " not in raw_curl:
+                new_auth = f"Bearer {raw_curl}"
+            else:
+                parsed = parse_curl(raw_curl)
+                # Guard against accidentally pasting another broker's cURL
+                existing_broker = str(acc.get("broker") or "").lower()
+                detected_b, detected_lbl = detect_broker_from_url(parsed.order_url)
+                if (
+                    existing_broker in ("mofid", "farabi")
+                    and detected_b in ("mofid", "farabi")
+                    and existing_broker != detected_b
+                ):
+                    raise ValueError(
+                        f"این cURL مربوط به «{detected_lbl}» است، اما در حال ویرایش اکانت «{acc.get('name')}» هستید!"
+                    )
+                for hk, hv in (parsed.headers or {}).items():
+                    if hk.lower() == "authorization" and str(hv).strip():
+                        new_auth = str(hv).strip()
+                        break
+            if not new_auth:
+                raise ValueError(
+                    "در متن واردشده توکن (Authorization) پیدا نشد. در تب Network روی Fetch/XHR بزنید و از یک درخواست دیگر Copy as cURL بگیرید."
+                )
+            hdrs = acc.setdefault("request", {}).setdefault("headers", {})
+            for old_k in [k for k in list(hdrs.keys()) if k.lower() == "authorization"]:
+                del hdrs[old_k]
+            hdrs["Authorization"] = new_auth
+        else:
+            parsed = parse_curl(raw_curl)
+            acc["request"]["order_url"] = parsed.order_url
+            acc["request"]["method"] = parsed.method
+            acc["request"]["headers"] = parsed.headers
+            if "payload" not in body or body["payload"] is None:
+                acc["request"]["payload"] = parsed.payload if parsed.payload is not None else {}
+            if body.get("broker") in (None, "", "auto"):
+                b_id, b_lbl = detect_broker_from_url(parsed.order_url)
+                acc["broker"] = b_id
+                if not body.get("broker_label"):
+                    acc["broker_label"] = b_lbl
 
     if "name" in body and str(body["name"] or "").strip():
         acc["name"] = str(body["name"]).strip()

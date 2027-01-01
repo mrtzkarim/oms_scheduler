@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "OMS Token Sync — همگام‌ساز توکن سرخطی",
+  "version": "1.0.0",
+  "description": "دریافت خودکار توکن مفید و فارابی و ارسال یک‌کلیکی به پنل سرخطی (127.0.0.1:8765) بدون نیاز به F12 و Copy as cURL.",
+  "permissions": [
+    "webRequest",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://mofidonline.com/*",
+    "https://*.mofidonline.com/*",
+    "https://*.easytrader.ir/*",
+    "https://gateway.farabixo.com/*",
+    "https://*.farabixo.com/*",
+    "https://*.irfarabi.com/*",
+    "http://127.0.0.1:8765/*",
+    "http://localhost:8765/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "همگام‌ساز توکن سرخطی",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

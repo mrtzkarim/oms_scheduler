@@ -788,6 +788,10 @@
       <div class="field" style="margin-bottom: 10px;">
         <label id="accCurlLabel" for="accCurlInput">کد Copy as cURL سفارش</label>
         <textarea id="accCurlInput" class="mono" placeholder="curl 'https://...' -H 'Authorization: ...' --data-raw '{...}'"></textarea>
+        <label id="accTokenOnlyWrap" class="hidden" style="display: flex; align-items: center; gap: 8px; margin-top: 8px; cursor: pointer; font-weight: 600; color: var(--accent, #2563eb);">
+          <input id="accTokenOnlyCheckbox" type="checkbox" checked onchange="onTokenOnlyChange()" style="width: auto; margin: 0;" />
+          <span>فقط توکن را آپدیت کن (آدرس، نماد، قیمت و تعداد تغییر نکند)</span>
+        </label>
         <div id="accCurlHint" class="hint-sm">در Chrome کلید F12 ← تب Network ← راست‌کلیک روی درخواست سفارش ← Copy as cURL</div>
       </div>
 
@@ -1203,9 +1207,14 @@
       document.getElementById("customBrokerLabelWrap").classList.toggle("hidden", !(acc && acc.broker === "other"));
       document.getElementById("accCurlInput").value = "";
       document.getElementById("accCurlLabel").textContent = acc
-        ? "به‌روزرسانی cURL / توکن تازه (اختیاری)"
+        ? "به‌روزرسانی توکن تازه (کافیست هر درخواست cURL کارگزاری را پیست کنید)"
         : "دستور Copy as cURL سفارش";
-      document.getElementById("accCurlHint").classList.toggle("hidden", Boolean(acc));
+      const tokenOnlyWrap = document.getElementById("accTokenOnlyWrap");
+      const tokenOnlyCb = document.getElementById("accTokenOnlyCheckbox");
+      tokenOnlyWrap.classList.toggle("hidden", !acc);
+      tokenOnlyWrap.style.display = acc ? "flex" : "none";
+      tokenOnlyCb.checked = Boolean(acc);
+      onTokenOnlyChange();
       document.getElementById("accEditExtraActions").classList.toggle("hidden", !acc);
 
       const editOrderSec = document.getElementById("accEditOrderSection");
@@ -1229,6 +1238,20 @@
       document.getElementById("accMaxGapInput").value = acc?.burst?.max_gap_ms ?? "";
 
       document.getElementById("accountModal").classList.remove("hidden");
+    }
+
+    function onTokenOnlyChange() {
+      const id = document.getElementById("accEditId").value.trim();
+      const hint = document.getElementById("accCurlHint");
+      const tokenOnly = document.getElementById("accTokenOnlyCheckbox").checked;
+      hint.classList.remove("hidden");
+      if (!id) {
+        hint.textContent = "در Chrome کلید F12 ← تب Network ← راست‌کلیک روی درخواست سفارش ← Copy as cURL";
+      } else if (tokenOnly) {
+        hint.textContent = "لازم نیست دکمه خرید بزنید! در تب Network ← Fetch/XHR روی هر درخواست کارگزاری راست‌کلیک و Copy as cURL کنید؛ فقط توکن جدید برداشته می‌شود.";
+      } else {
+        hint.textContent = "حالت جایگزینی کامل: آدرس، هدرها و اطلاعات سفارش از روی cURL جدید جایگزین می‌شود.";
+      }
     }
 
     function closeAccountModal() {
@@ -1304,7 +1327,8 @@
           });
           toast("اکانت جدید اضافه شد.", "ok");
         } else {
-          const payloadObj = raw_curl ? null : readEditedPayload();
+          const token_only = document.getElementById("accTokenOnlyCheckbox").checked;
+          const payloadObj = (raw_curl && !token_only) ? null : readEditedPayload();
           await api("/api/accounts/update", {
             method: "POST",
             body: JSON.stringify({
@@ -1313,13 +1337,14 @@
               broker,
               broker_label: broker === "other" ? customBrokerLabel : "",
               raw_curl: raw_curl || undefined,
+              token_only: raw_curl ? token_only : false,
               payload: payloadObj,
               warmup_url,
               timing,
               burst,
             }),
           });
-          toast("ذخیره شد.", "ok");
+          toast(raw_curl && token_only ? "توکن جدید ذخیره شد (آدرس و سفارش دست‌نخورده ماند)." : "ذخیره شد.", "ok");
         }
         closeAccountModal();
         await refresh(true);
